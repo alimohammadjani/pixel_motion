@@ -77,7 +77,7 @@ function LayersTab() {
               <button title="Lock / unlock editing" onClick={(e) => { e.stopPropagation(); updateLayer(x.id, { locked: !x.locked }); }} className={x.locked ? 'text-amber-400' : 'text-zinc-600'}><Icon n={x.locked ? 'lock' : 'unlock'} s={14} /></button>
               {renaming === x.id ? <input autoFocus defaultValue={x.name} className="flex-1 min-w-0 h-5 bg-black/40 border border-cyan-500/50 rounded px-1 text-[12px]" onBlur={(e) => { updateLayer(x.id, { name: e.target.value || x.name }, 'Rename layer'); setRenaming(null); }} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                 : <span className="flex-1 truncate" onDoubleClick={() => setRenaming(x.id)} title="Double-click to rename">{x.kind === 'group' ? '▾ ' : ''}{x.name}</span>}
-              {x.kind !== 'normal' && <span className="text-[9px] uppercase px-1 rounded bg-white/10 text-zinc-400">{x.kind === 'reference' ? 'ref' : x.kind === 'background' ? 'bg' : 'grp'}</span>}
+              {x.kind !== 'normal' && <span className="text-[9px] uppercase px-1 rounded bg-white/10 text-zinc-400">{x.kind === 'reference' ? 'ref' : x.kind === 'background' ? 'bg' : x.kind === 'effect' ? 'fx' : 'grp'}</span>}
               <button title="Move up" onClick={(e) => { e.stopPropagation(); moveLayer(x.id, 1); }} className="text-zinc-500 hover:text-white"><Icon n="up" s={12} /></button>
               <button title="Move down" onClick={(e) => { e.stopPropagation(); moveLayer(x.id, -1); }} className="text-zinc-500 hover:text-white"><Icon n="down" s={12} /></button>
             </div>
@@ -86,7 +86,7 @@ function LayersTab() {
       </Section>
       {l && <Section title={`Layer properties – ${l.name}`}>
         <Row label="Opacity"><Slider min={0} max={1} step={0.05} value={l.opacity} onChange={(v) => updateLayer(l.id, { opacity: v })} /><span className="w-8 text-right">{Math.round(l.opacity * 100)}%</span></Row>
-        <Row label="Kind"><Select value={l.kind} onChange={(v) => updateLayer(l.id, { kind: v as typeof l.kind })} options={[['normal', 'Normal'], ['reference', 'Reference (not exported)'], ['background', 'Background (optional export)']]} /></Row>
+        <Row label="Kind"><Select value={l.kind} onChange={(v) => updateLayer(l.id, { kind: v as typeof l.kind })} options={[['normal', 'Normal'], ['reference', 'Reference (not exported)'], ['background', 'Background (optional export)'], ...(l.kind === 'effect' ? [['effect', 'Effect (edit in Effects)'] as [string, string]] : [])]} /></Row>
         <Row label="Group"><Select value={l.parent ?? ''} onChange={(v) => updateLayer(l.id, { parent: v || null })} options={[['', '— none —'], ...groups.map((g) => [g.id, g.name] as [string, string])]} /></Row>
         <div className="flex flex-wrap gap-1"><Btn small icon="copy" onClick={() => dupLayer(l.id)}>Duplicate</Btn><Btn small onClick={() => mergeDown(l.id)}>Merge down</Btn><Btn small danger icon="trash" onClick={() => deleteLayer(l.id)}>Delete</Btn></div>
       </Section>}

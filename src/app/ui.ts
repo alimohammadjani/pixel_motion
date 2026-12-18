@@ -4,7 +4,7 @@ import type { Dir, Img, PoseVal } from '../core/types';
 import type { Issue } from '../core/checks';
 
 export type Tool = 'pencil' | 'eraser' | 'picker' | 'fill' | 'line' | 'rect' | 'rectFill' | 'ellipse' | 'ellipseFill' | 'selRect' | 'selPoly' | 'selLasso' | 'wand' | 'move' | 'replace';
-export type WS = 'pixel' | 'character' | 'rigging' | 'animation' | 'ref3d' | 'learn';
+export type WS = 'pixel' | 'character' | 'rigging' | 'animation' | 'effects' | 'ref3d' | 'learn';
 export type Modal = null | 'new' | 'open' | 'export' | 'import' | 'settings' | 'search' | 'welcome' | 'shortcuts' | 'about';
 export interface Floating { img: Img; x: number; y: number; src: Uint8Array | null }
 export interface Toast { id: number; msg: string; kind: 'info' | 'ok' | 'error' }
@@ -14,7 +14,7 @@ export interface UIState {
   animId: string; frameIdx: number; layerId: string; range: [number, number]; playing: boolean; reverse: boolean; thumb: number;
   onion: { on: boolean; prev: number; next: number; opacity: number };
   sel: Uint8Array | null; float: Floating | null;
-  dir: Dir; clipId: string | null; clipT: number; clipPlaying: boolean; selBone: string | null; selPart: string | null; tempPose: Record<string, PoseVal>;
+  dir: Dir; clipId: string | null; clipT: number; clipPlaying: boolean; effectPlaying: boolean; effectClipId: string | null; selBone: string | null; selPart: string | null; tempPose: Record<string, PoseVal>;
   issues: Issue[] | null; showIssues: boolean; panelW: number; timelineH: number; tab: string;
   modal: Modal; toasts: Toast[]; busy: { label: string; done: number; total: number } | null;
   lang: 'fa' | 'en'; completed: string[]; lessonId: string | null; welcomed: boolean;
@@ -24,7 +24,7 @@ const initial: UIState = {
   ws: 'pixel', tool: 'pencil', color: '#ff004d', color2: '#000000', recent: [], brush: 1, dither: 0, symX: false, symY: false, tile: false, pixelPerfect: true, contiguous: true, replaceAllFrames: false,
   grid: true, bg: 'checker', rulers: false, refGhost: false, animId: '', frameIdx: 0, layerId: '', range: [0, 0], playing: false, reverse: false, thumb: 2,
   onion: { on: false, prev: 1, next: 1, opacity: 0.4 }, sel: null, float: null,
-  dir: 'front', clipId: null, clipT: 0, clipPlaying: false, selBone: null, selPart: null, tempPose: {},
+  dir: 'front', clipId: null, clipT: 0, clipPlaying: false, effectPlaying: false, effectClipId: null, selBone: null, selPart: null, tempPose: {},
   issues: null, showIssues: true, panelW: 300, timelineH: 270, tab: 'tool', modal: null, toasts: [], busy: null,
   lang: 'fa', completed: [], lessonId: null, welcomed: false,
 };

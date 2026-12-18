@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from 'react';
 import { DIRS, PROJECT_VERSION, uid, type Anim, type Dir, type Frame, type Layer, type Project, type Rig, type View } from './types';
 import { newData } from './pixels';
+import { defaultEffect, normalizeEffect } from './effects';
 
 export const DEFAULT_PALETTE = ['#000000', '#1d2b53', '#7e2553', '#008751', '#ab5236', '#5f574f', '#c2c3c7', '#fff1e8', '#ff004d', '#ffa300', '#ffec27', '#00e436', '#29adff', '#83769c', '#ff77a8', '#ffccaa'];
 
@@ -23,7 +24,7 @@ export function newProject(name = 'Untitled', w = 32, h = 32): Project {
     version: PROJECT_VERSION, name, w, h, created: Date.now(),
     palette: { name: 'PICO-8', colors: [...DEFAULT_PALETTE], locked: false }, layers: [layer], anims: [],
     character: { name: 'Character', views: { front: emptyView('Front'), back: emptyView('Back'), left: emptyView('Left'), right: emptyView('Right') }, rigs: { front: emptyRig(), back: emptyRig(), left: emptyRig(), right: emptyRig() } },
-    rigClips: [],
+    rigClips: [], effectPresets: [],
     export: { layout: 'horizontal', columns: 4, padding: 0, spacing: 0, scale: 1, bg: 'transparent', preset: 'generic', metadata: true, includeBackground: false },
     ref3d: { depthHead: 1, depthTorso: 1, depthLegs: 1, round: true },
     assist: { provider: 'none', endpoint: 'http://localhost:11434', model: 'llama3.2' },
@@ -66,24 +67,60 @@ export function deserialize(json: string): { project: Project; warnings: string[
   if (raw.version > PROJECT_VERSION) throw new Error(`Project format v${raw.version} is newer than this app (v${PROJECT_VERSION}).`);
   delete raw.app;
   const base = newProject(raw.name, raw.w, raw.h);
-  const project: Project = { ...base, ...raw, export: { ...base.export, ...raw.export }, ref3d: { ...base.ref3d, ...raw.ref3d }, assist: { ...base.assist, ...raw.assist } };
+  const project: Project = {
+    ...base, ...raw,
+    character: { ...base.character, ...raw.character, views: { ...base.character.views, ...raw.character?.views }, rigs: { ...base.character.rigs, ...raw.character?.rigs } },
+    export: { ...base.export, ...raw.export }, ref3d: { ...base.ref3d, ...raw.ref3d }, assist: { ...base.assist, ...raw.assist },
+    effectPresets: Array.isArray(raw.effectPresets) ? raw.effectPresets : [],
+  };
   return { project, warnings: validateProject(project) };
 }
 /** Detects missing assets / dangling references and repairs them. Returns human-readable warnings. */
 export function validateProject(p: Project): string[] {
   const w: string[] = []; const layerIds = new Set(p.layers.map((l) => l.id));
+  p.effectPresets = (p.effectPresets ?? []).map((e) => normalizeEffect(e));
+  for (const l of p.layers) if (l.kind === 'effect') l.effect = normalizeEffect(l.effect, l.effect ?? defaultEffect());
   for (const a of p.anims) {
     if (!a.frames.length) { a.frames.push(makeFrame(p, Math.round(1000 / a.fps))); w.push(`Animation "${a.name}" had no frames; added an empty frame.`); }
     for (const f of a.frames) {
       for (const k of Object.keys(f.cels)) if (!layerIds.has(k)) { delete f.cels[k]; w.push(`Removed cel of missing layer in "${a.name}".`); }
       for (const l of p.layers) if (l.kind !== 'group') { const c = f.cels[l.id]; if (!c || c.length !== p.w * p.h * 4) { f.cels[l.id] = newData(p.w, p.h); if (c) w.push(`A cel in "${a.name}" had wrong dimensions and was reset.`); } }
+      if (f.effects) for (const [id, settings] of Object.entries(f.effects)) {
+        const layer = p.layers.find((l) => l.id === id);
+        if (!layer || layer.kind !== 'effect') { delete f.effects[id]; w.push(`Removed orphan effect settings in "${a.name}".`); }
+        else f.effects[id] = normalizeEffect(settings, layer.effect);
+      }
     }
   }
+  for (const c of p.rigClips) {
+    const ids = new Set<string>();
+    const savedEffects = (Array.isArray(c.effects) ? c.effects : []).filter((e) => e && typeof e === 'object' && e.settings);
+    c.effects = savedEffects.map((e) => {
+      let id = typeof e.id === 'string' && e.id ? e.id : uid();
+      if (ids.has(id)) { id = uid(); w.push(`Duplicated effect id in clip "${c.name}" was replaced.`); } ids.add(id);
+      return { id, enabled: e.enabled !== false, settings: normalizeEffect(e.settings) };
+    });
+  }
   for (const d of DIRS) {
-    const v = p.character.views[d];
+    const v = p.character.views[d] ??= emptyView(d);
     if (v.img && v.img.data.length !== v.img.w * v.img.h * 4) { w.push(`Reference image for ${d} view is missing or corrupt.`); v.img = null; }
-    const rig = p.character.rigs[d]; const bones = new Set(rig.bones.map((b) => b.id));
+    const rig = p.character.rigs[d] ??= emptyRig(); rig.bones ??= []; rig.parts ??= [];
+    const bones = new Set(rig.bones.map((b) => b.id));
     for (const part of rig.parts) if (part.bone && !bones.has(part.bone)) { part.bone = null; w.push(`Part "${part.name}" (${d}) referenced a missing bone and was detached.`); }
+    const binding = rig.imageBinding;
+    if (binding) {
+      const pixelsValid = binding.pixels === undefined || binding.pixels instanceof Uint8ClampedArray && binding.pixels.length === binding.width * binding.height * 4;
+      const dimensionsValid = binding.width > 0 && binding.height > 0 && binding.labels instanceof Uint8Array && binding.labels.length === binding.width * binding.height && (!binding.pixels || pixelsValid) && (!!binding.pixels || !!v.img && binding.width === v.img.w && binding.height === v.img.h);
+      const valid = dimensionsValid && pixelsValid && Array.isArray(binding.bones) && binding.bones.length > 0 && binding.bones.length <= 255 && binding.bones.every((id) => bones.has(id));
+      if (!valid) { rig.imageBinding = null; if (rig.source === 'image') rig.source = rig.parts.length ? 'parts' : undefined; w.push(`Image binding for ${d} view was invalid and has been removed; the source image and bones were kept.`); }
+      else {
+        binding.mode = binding.mode === 'rigid' ? 'rigid' : 'regions';
+        let fixed = false; for (let i = 0; i < binding.labels.length; i++) if (binding.labels[i] > binding.bones.length) { binding.labels[i] = 0; fixed = true; }
+        if (fixed) w.push(`Removed invalid region labels in the ${d} image binding.`);
+      }
+    }
+    if (rig.source === 'image' && !rig.imageBinding) rig.source = rig.parts.length ? 'parts' : undefined;
+    if (rig.source && rig.source !== 'image' && rig.source !== 'parts') rig.source = undefined;
     for (const c of p.rigClips) for (const k of Object.keys(c.tracks[d] || {})) {
       const id = k.startsWith('part:') ? k.slice(5) : k.split('.')[0];
       if (k.startsWith('part:') ? !rig.parts.some((x) => x.id === id) : !bones.has(id)) { delete c.tracks[d][k]; w.push(`Removed orphan track in clip "${c.name}" (${d}).`); }

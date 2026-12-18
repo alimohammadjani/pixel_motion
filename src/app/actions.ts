@@ -21,6 +21,7 @@ export function syncUI() {
   if (!p.layers.some((l) => l.id === s.layerId && l.kind !== 'group')) patch.layerId = defaultLayerId(p);
   const a = p.anims.find((x) => x.id === (patch.animId ?? s.animId)) ?? p.anims[0]; if (s.frameIdx >= a.frames.length) patch.frameIdx = a.frames.length - 1;
   if (s.clipId && !p.rigClips.some((c) => c.id === s.clipId)) patch.clipId = p.rigClips[0]?.id ?? null;
+  if (s.effectClipId && !p.rigClips.some((c) => c.id === s.effectClipId)) patch.effectClipId = null;
   if (Object.keys(patch).length) ui.set(patch);
 }
 export function editableLayer(quiet = false): Layer | null {
@@ -31,7 +32,7 @@ export function editableLayer(quiet = false): Layer | null {
   return l;
 }
 export function resetUIForProject() {
-  const p = store.p; ui.set({ animId: p.anims[0].id, frameIdx: 0, layerId: defaultLayerId(p), sel: null, float: null, playing: false, clipId: p.rigClips[0]?.id ?? null, clipT: 0, selBone: null, selPart: null, tempPose: {}, issues: null, range: [0, 0] });
+  const p = store.p; ui.set({ animId: p.anims[0].id, frameIdx: 0, layerId: defaultLayerId(p), sel: null, float: null, playing: false, effectPlaying: false, effectClipId: null, clipId: p.rigClips[0]?.id ?? null, clipT: 0, selBone: null, selPart: null, tempPose: {}, issues: null, range: [0, 0] });
 }
 export function setTool(t: Tool) { applyFloat(); ui.set({ tool: t }); emit('tool:' + t); }
 export function pickColor(hex: string, secondary = false) {
@@ -41,7 +42,7 @@ export function pickColor(hex: string, secondary = false) {
 // ---------- frames ----------
 export function goFrame(i: number) { applyFloat(); ui.set({ frameIdx: clamp(i, 0, curAnim().frames.length - 1), range: [clamp(i, 0, curAnim().frames.length - 1), clamp(i, 0, curAnim().frames.length - 1)] }); }
 export function addFrame() { applyFloat(); store.commit('Add frame'); const a = curAnim(), i = curFrameIdx(); a.frames.splice(i + 1, 0, makeFrame(store.p, Math.round(1000 / a.fps))); store.touch(); goFrame(i + 1); emit('frame:add'); }
-const cloneFrame = (f: Frame): Frame => ({ id: uid(), duration: f.duration, cels: Object.fromEntries(Object.entries(f.cels).map(([k, v]) => [k, v.slice()])) });
+const cloneFrame = (f: Frame): Frame => ({ id: uid(), duration: f.duration, cels: Object.fromEntries(Object.entries(f.cels).map(([k, v]) => [k, v.slice()])), effects: f.effects ? Object.fromEntries(Object.entries(f.effects).map(([k, v]) => [k, { ...v }])) : undefined });
 export function dupFrame() { applyFloat(); store.commit('Duplicate frame'); const a = curAnim(), i = curFrameIdx(); a.frames.splice(i + 1, 0, cloneFrame(a.frames[i])); store.touch(); goFrame(i + 1); emit('frame:dup'); }
 export function deleteFrame() {
   const a = curAnim(); if (a.frames.length <= 1) return toast('An animation needs at least one frame.', 'error');
@@ -64,20 +65,31 @@ export function updateAnim(patch: Partial<Anim>) { store.commit('Animation prope
 
 // ---------- layers ----------
 export function addLayer(kind: Layer['kind'] = 'normal', name?: string) {
-  store.commit('Add layer'); const p = store.p; const l: Layer = { id: uid(), name: name ?? (kind === 'group' ? 'Group' : kind === 'reference' ? 'Reference' : kind === 'background' ? 'Background' : `Layer ${p.layers.length + 1}`), visible: true, locked: false, alphaLock: false, opacity: 1, kind, parent: null };
+  store.commit('Add layer'); const p = store.p; const l: Layer = { id: uid(), name: name ?? (kind === 'group' ? 'Group' : kind === 'reference' ? 'Reference' : kind === 'background' ? 'Background' : kind === 'effect' ? 'Effect' : `Layer ${p.layers.length + 1}`), visible: true, locked: false, alphaLock: false, opacity: 1, kind, parent: null };
   const idx = kind === 'background' ? 0 : p.layers.findIndex((x) => x.id === ui.get().layerId) + 1 || p.layers.length; p.layers.splice(idx, 0, l);
   if (kind !== 'group') for (const a of p.anims) for (const f of a.frames) f.cels[l.id] = newData(p.w, p.h);
   store.touch(); if (kind !== 'group') ui.set({ layerId: l.id }); emit('layer:add');
 }
-export function updateLayer(id: string, patch: Partial<Layer>, label = 'Layer properties') { store.commit(label); const l = store.p.layers.find((x) => x.id === id); if (l) Object.assign(l, patch); store.touch(); }
+export function updateLayer(id: string, patch: Partial<Layer>, label = 'Layer properties') {
+  store.commit(label); const l = store.p.layers.find((x) => x.id === id);
+  if (l) {
+    if (patch.kind && l.kind === 'effect' && patch.kind !== 'effect') {
+      for (const a of store.p.anims) for (const f of a.frames) if (f.effects) delete f.effects[id];
+      delete l.effect; delete l.rigEffect; toast('Effect converted to a regular pixel layer; its procedural settings were removed.', 'info');
+    }
+    Object.assign(l, patch);
+  }
+  store.touch();
+}
 export function deleteLayer(id: string) {
   const p = store.p; const l = p.layers.find((x) => x.id === id); if (!l) return; if (p.layers.filter((x) => x.kind !== 'group').length <= 1 && l.kind !== 'group') return toast('Cannot delete the last layer.', 'error');
-  if (!confirmDo(`Delete layer "${l.name}" from all frames?`)) return; store.commit('Delete layer'); p.layers = p.layers.filter((x) => x.id !== id).map((x) => (x.parent === id ? { ...x, parent: null } : x)); for (const a of p.anims) for (const f of a.frames) delete f.cels[id]; store.touch(); syncUI();
+  if (!confirmDo(`Delete layer "${l.name}" from all frames?`)) return; store.commit('Delete layer'); p.layers = p.layers.filter((x) => x.id !== id).map((x) => (x.parent === id ? { ...x, parent: null } : x)); for (const a of p.anims) for (const f of a.frames) { delete f.cels[id]; if (f.effects) delete f.effects[id]; } store.touch(); syncUI();
 }
-export function dupLayer(id: string) { store.commit('Duplicate layer'); const p = store.p; const i = p.layers.findIndex((x) => x.id === id); const src = p.layers[i]; if (src.kind === 'group') return; const l = { ...src, id: uid(), name: src.name + ' copy' }; p.layers.splice(i + 1, 0, l); for (const a of p.anims) for (const f of a.frames) f.cels[l.id] = f.cels[id].slice(); store.touch(); ui.set({ layerId: l.id }); }
+export function dupLayer(id: string) { store.commit('Duplicate layer'); const p = store.p; const i = p.layers.findIndex((x) => x.id === id); const src = p.layers[i]; if (src.kind === 'group') return; const l = { ...src, id: uid(), name: src.name + ' copy' }; delete l.rigEffect; delete l.rigRender; p.layers.splice(i + 1, 0, l); for (const a of p.anims) for (const f of a.frames) { f.cels[l.id] = f.cels[id].slice(); if (f.effects?.[id]) { f.effects ??= {}; f.effects[l.id] = { ...f.effects[id] }; } } store.touch(); ui.set({ layerId: l.id }); }
 export function moveLayer(id: string, d: number) { const p = store.p; const i = p.layers.findIndex((x) => x.id === id), j = i + d; if (j < 0 || j >= p.layers.length) return; store.commit('Reorder layer'); [p.layers[i], p.layers[j]] = [p.layers[j], p.layers[i]]; store.touch(); emit('layer:move'); }
 export function mergeDown(id: string) {
   const p = store.p; const i = p.layers.findIndex((x) => x.id === id); const top = p.layers[i], below = p.layers[i - 1]; if (!top || !below || top.kind === 'group' || below.kind === 'group') return toast('Select a normal layer that has a normal layer below it.', 'error');
+  if (top.kind === 'effect' || below.kind === 'effect') return toast('Effect layers stay separate so their settings remain editable. Clear or delete the effect instead.', 'info');
   if (below.locked) return toast('The layer below is locked.', 'error'); store.commit('Merge layers');
   for (const a of p.anims) for (const f of a.frames) { const dst = store.own(f.cels, below.id); if (top.visible) blit(dst, p.w, p.h, f.cels[top.id], p.w, p.h, 0, 0, top.opacity); delete f.cels[top.id]; }
   p.layers.splice(i, 1); store.touch(); ui.set({ layerId: below.id });

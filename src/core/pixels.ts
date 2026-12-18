@@ -203,7 +203,7 @@ export function tint(d: Uint8ClampedArray, rgb: [number, number, number], alpha:
 }
 
 // ---------- compositing ----------
-export interface CompOpts { includeBackground?: boolean; includeReference?: boolean; onlyLayer?: string }
+export interface CompOpts { includeBackground?: boolean; includeReference?: boolean; onlyLayer?: string; excludeLayer?: string; beforeLayer?: string }
 export function layerEffective(p: Project, id: string) {
   const l = p.layers.find((x) => x.id === id); if (!l) return { visible: false, opacity: 0 };
   const g = l.parent ? p.layers.find((x) => x.id === l.parent) : null;
@@ -212,8 +212,10 @@ export function layerEffective(p: Project, id: string) {
 export function compositeFrame(p: Project, f: Frame, o: CompOpts = {}): Uint8ClampedArray {
   const out = newData(p.w, p.h);
   for (const l of p.layers) {
+    if (o.beforeLayer && l.id === o.beforeLayer) break;
     if (l.kind === 'group') continue;
     if (o.onlyLayer && l.id !== o.onlyLayer) continue;
+    if (o.excludeLayer && l.id === o.excludeLayer) continue;
     if (l.kind === 'reference' && !o.includeReference) continue;
     if (l.kind === 'background' && o.includeBackground === false) continue;
     const e = layerEffective(p, l.id); if (!e.visible) continue; const cel = f.cels[l.id]; if (!cel) continue;

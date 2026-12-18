@@ -18,19 +18,26 @@ await page.keyboard.press('p'); await page.mouse.move(bb.x + 400, bb.y + 300); a
 await page.keyboard.press('Control+z'); await page.keyboard.press('Control+Shift+z');
 await page.keyboard.press('Alt+n'); await page.keyboard.press('Alt+o'); await page.waitForTimeout(200); await shot('03-pixel-frames-onion');
 await page.keyboard.press('Enter'); await page.waitForTimeout(600); await page.keyboard.press('Enter');
-for (const [name, label] of [['04-character', 'Character Setup'], ['05-rigging', 'Rigging'], ['06-animation', 'Animation Studio'], ['07-ref3d', '2.5D / 3D Reference'], ['08-learn', 'Learning Center']]) {
+for (const [name, label] of [['04-character', 'Character Setup'], ['05-rigging', 'Rigging'], ['06-animation', 'Animation Studio'], ['07-effects', 'Effects'], ['08-ref3d', '2.5D / 3D Reference'], ['09-learn', 'Learning Center']]) {
   await page.getByRole('button', { name: label, exact: false }).first().click(); await page.waitForTimeout(700); await shot(name);
 }
-// animation: play + bake
+// animation: add a synchronized clip effect, bake, then apply a raster effect
 await page.getByRole('button', { name: 'Animation Studio' }).first().click(); await page.waitForTimeout(400);
+await page.getByRole('button', { name: 'Add to clip', exact: true }).click(); await page.waitForTimeout(150);
 await page.getByText('Render front', { exact: false }).first().click(); await page.waitForTimeout(500);
-await page.getByRole('button', { name: 'Pixel Editor' }).first().click(); await page.waitForTimeout(500); await shot('09-after-bake');
+await page.getByRole('button', { name: 'Effects', exact: true }).first().click(); await page.waitForTimeout(300);
+const target = page.locator('select').first(); await target.selectOption({ index: (await target.locator('option').count()) - 1 }); // newest raster Bake
+await page.getByRole('button', { name: 'Magic Burst', exact: true }).first().click();
+await page.getByRole('button', { name: 'Apply to whole animation', exact: true }).click(); await page.waitForTimeout(400);
+await page.getByRole('button', { name: 'Pixel Editor' }).first().click(); await page.waitForTimeout(500); await shot('10-after-bake');
 // export dialog
-await page.keyboard.press('Control+e'); await page.waitForTimeout(300); await shot('10-export');
+await page.keyboard.press('Control+e'); await page.waitForTimeout(300); await shot('11-export');
 const dl = page.waitForEvent('download'); await page.getByRole('button', { name: 'Export', exact: true }).last().click(); const d = await dl; console.log('download:', d.suggestedFilename());
 // learning center lesson
 await page.getByRole('button', { name: 'Learning Center' }).first().click(); await page.waitForTimeout(300);
-await page.getByText('ساخت و کپی فریم‌ها').first().click(); await page.waitForTimeout(400); await shot('11-lesson-fa');
+await page.getByText('ساخت و کپی فریم‌ها').first().click(); await page.waitForTimeout(400); await shot('12-lesson-fa');
 await page.getByText('Mark').or(page.getByText('علامت‌گذاری')).first().click(); await page.waitForTimeout(200);
-await page.reload(); await page.waitForTimeout(600); await page.getByRole('button', { name: 'Learning Center' }).first().click().catch(() => {}); await page.waitForTimeout(300); await shot('12-progress-after-reload');
-console.log(errors.length ? 'ERRORS:\n' + [...new Set(errors)].join('\n') : 'No runtime errors.'); await browser.close();
+await page.reload(); await page.waitForTimeout(600); await page.getByRole('button', { name: 'Learning Center' }).first().click().catch(() => {}); await page.waitForTimeout(300); await shot('13-progress-after-reload');
+await browser.close();
+if (errors.length) throw new Error('Browser runtime errors:\n' + [...new Set(errors)].join('\n'));
+console.log('No runtime errors.');

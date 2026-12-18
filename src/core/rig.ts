@@ -1,5 +1,5 @@
 // 2D skeletal rig: transforms, rigid-cutout renderer, 2-bone IK, mirroring, auto-rig.
-import { uid, type Bone, type Part, type PoseVal, type Rig, type Tracks } from './types';
+import { uid, type Bone, type ImageBinding, type Img, type Part, type PoseVal, type Rig, type Tracks } from './types';
 
 export type M = [number, number, number, number, number, number];
 export const IDM: M = [1, 0, 0, 1, 0, 0];
@@ -34,11 +34,44 @@ export function snapPose(pose: Record<string, PoseVal>, stepDeg: number): Record
 }
 export function partVisiblePixels(p: Part) { let n = 0; for (let i = 0; i < p.mask.length; i++) if (p.mask[i] && p.px[i * 4 + 3]) n++; return n; }
 
-/** Rigid cutout renderer with nearest-neighbour inverse mapping. At rest pose the output is pixel-exact. */
-export function renderRig(rig: Rig, pose: Record<string, PoseVal>, w: number, h: number, o: { ox?: number; oy?: number; snap?: number; opacity?: Record<string, number> } = {}): Uint8ClampedArray {
+/** Inverse-maps each labelled image region through its bone. No Part objects or forward-splat holes. */
+function renderImageBinding(binding: ImageBinding, img: Img, W0: Record<string, M>, W: Record<string, M>, O: M, out: Uint8ClampedArray, w: number, h: number, opacity: Record<string, number>) {
+  if (binding.width !== img.w || binding.height !== img.h || binding.labels.length !== img.w * img.h) return;
+  type Box = { x0: number; y0: number; x1: number; y1: number };
+  const boxes: (Box | null)[] = binding.bones.map(() => null);
+  for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
+    const label = binding.labels[y * img.w + x]; if (!label || label > binding.bones.length) continue;
+    const bi = label - 1, box = boxes[bi] ?? (boxes[bi] = { x0: img.w, y0: img.h, x1: -1, y1: -1 });
+    box.x0 = Math.min(box.x0, x); box.y0 = Math.min(box.y0, y); box.x1 = Math.max(box.x1, x); box.y1 = Math.max(box.y1, y);
+  }
+  for (let bi = 0; bi < binding.bones.length; bi++) {
+    const id = binding.bones[bi], box = boxes[bi]; if (!box || !W[id] || !W0[id]) continue;
+    const op = opacity[id] ?? 1; if (op <= 0) continue;
+    const M = mul(O, mul(W[id], invM(W0[id]))), iM = invM(M);
+    const cs = [apM(M, box.x0, box.y0), apM(M, box.x1 + 1, box.y0), apM(M, box.x0, box.y1 + 1), apM(M, box.x1 + 1, box.y1 + 1)];
+    const x0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[0])))), x1 = Math.min(w - 1, Math.ceil(Math.max(...cs.map((c) => c[0]))));
+    const y0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[1])))), y1 = Math.min(h - 1, Math.ceil(Math.max(...cs.map((c) => c[1]))));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const [sx, sy] = apM(iM, x + 0.5, y + 0.5), lx = Math.floor(sx), ly = Math.floor(sy);
+      if (lx < box.x0 || ly < box.y0 || lx > box.x1 || ly > box.y1 || lx < 0 || ly < 0 || lx >= img.w || ly >= img.h) continue;
+      const li = ly * img.w + lx; if (binding.labels[li] !== bi + 1) continue;
+      const si = li * 4, a = (img.data[si + 3] / 255) * op; if (a <= 0) continue; const di = (y * w + x) * 4, da = out[di + 3] / 255;
+      if (a >= 1 || da === 0) { out[di] = img.data[si]; out[di + 1] = img.data[si + 1]; out[di + 2] = img.data[si + 2]; out[di + 3] = Math.round(a * 255); continue; }
+      const oa = a + da * (1 - a);
+      for (let c = 0; c < 3; c++) out[di + c] = Math.round((img.data[si + c] * a + out[di + c] * da * (1 - a)) / oa); out[di + 3] = Math.round(oa * 255);
+    }
+  }
+}
+
+/** Rigid cutout and direct-image renderer with nearest-neighbour inverse mapping. At rest pose the output is pixel-exact. */
+export function renderRig(rig: Rig, pose: Record<string, PoseVal>, w: number, h: number, o: { ox?: number; oy?: number; snap?: number; opacity?: Record<string, number>; image?: Img | null } = {}): Uint8ClampedArray {
   const out = new Uint8ClampedArray(w * h * 4);
   const W0 = worldMats(rig.bones), W = worldMats(rig.bones, snapPose(pose, o.snap || 0)); const O = trM(o.ox ?? 0, o.oy ?? 0);
-  for (const part of [...rig.parts].filter((p) => p.visible).sort((a, b) => a.z - b.z)) {
+  const imageMode = rig.source === 'image' || (!rig.source && !!rig.imageBinding && !rig.parts.length);
+  const binding = rig.imageBinding;
+  const boundImage: Img | null | undefined = binding?.pixels ? { w: binding.width, h: binding.height, data: binding.pixels } : o.image;
+  if (imageMode && binding && boundImage) renderImageBinding(binding, boundImage, W0, W, O, out, w, h, o.opacity ?? {});
+  if (!imageMode) for (const part of [...rig.parts].filter((p) => p.visible).sort((a, b) => a.z - b.z)) {
     let M: M = IDM; if (part.bone && W[part.bone] && W0[part.bone]) M = mul(W[part.bone], invM(W0[part.bone]));
     M = mul(O, M); const iM = invM(M); const op = o.opacity?.[part.id] ?? 1; if (op <= 0) continue;
     const cs = [apM(M, part.x, part.y), apM(M, part.x + part.w, part.y), apM(M, part.x, part.y + part.h), apM(M, part.x + part.w, part.y + part.h)];
@@ -94,6 +127,7 @@ export function deleteBone(rig: Rig, id: string) {
   const kids = rig.bones.filter((k) => k.parent === id).map((k) => k.id);
   for (const k of kids) reparent(rig, k, b.parent);
   rig.bones = rig.bones.filter((x) => x.id !== id); rig.parts.forEach((p) => { if (p.bone === id) p.bone = null; });
+  if (rig.imageBinding?.bones.includes(id)) { rig.imageBinding = null; if (rig.source === 'image') rig.source = rig.parts.length ? 'parts' : undefined; }
 }
 export const swapLR = (s: string) => s.replace(/Left|Right|left|right/g, (m) => ({ Left: 'Right', Right: 'Left', left: 'right', right: 'left' }[m] as string));
 
@@ -113,7 +147,18 @@ export function mirrorRig(rig: Rig, cx: number): { rig: Rig; map: Record<string,
     for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) { const s = y * p.w + x, d = y * p.w + (p.w - 1 - x); mask[d] = p.mask[s]; for (let c = 0; c < 4; c++) px[d * 4 + c] = p.px[s * 4 + c]; }
     return { ...p, id: uid(), name: swapLR(p.name), side: p.side === 'L' ? 'R' : p.side === 'R' ? 'L' : '', x: 2 * cx - p.x - p.w, px, mask, pivot: { x: 2 * cx - p.pivot.x, y: p.pivot.y }, bone: p.bone ? map[p.bone] : null };
   });
-  return { rig: { bones, parts }, map };
+  let imageBinding: ImageBinding | null = null;
+  if (rig.imageBinding) {
+    const old = rig.imageBinding, boundBones: string[] = [], remap = new Uint8Array(old.bones.length + 1);
+    old.bones.forEach((id, i) => { const mapped = map[id]; if (mapped) { boundBones.push(mapped); remap[i + 1] = boundBones.length; } });
+    const labels = new Uint8Array(old.labels.length); const pixels = old.pixels ? new Uint8ClampedArray(old.pixels.length) : undefined;
+    for (let y = 0; y < old.height; y++) for (let x = 0; x < old.width; x++) {
+      const si = y * old.width + x, di = y * old.width + (old.width - 1 - x); labels[di] = remap[old.labels[si]];
+      if (pixels && old.pixels) for (let c = 0; c < 4; c++) pixels[di * 4 + c] = old.pixels[si * 4 + c];
+    }
+    imageBinding = { width: old.width, height: old.height, mode: old.mode, bones: boundBones, labels, pixels };
+  }
+  return { rig: { bones, parts, imageBinding, source: rig.source }, map };
 }
 /** Copies/mirrors animation tracks between rigs by bone name. */
 export function remapTracks(from: Rig, to: Rig, tracks: Tracks, mirror: boolean): Tracks {
@@ -139,7 +184,7 @@ export function defaultPivot(cat: string, x: number, y: number, w: number, h: nu
 }
 /** Builds a humanoid hierarchy from parts, using part pivots as joints. Replaces rig.bones. */
 export function autoRig(rig: Rig): string[] {
-  const log: string[] = []; rig.bones = []; rig.parts.forEach((p) => (p.bone = null));
+  const log: string[] = []; rig.bones = []; rig.parts.forEach((p) => (p.bone = null)); rig.imageBinding = null; rig.source = 'parts';
   const find = (cat: string, side = '') => rig.parts.find((p) => p.cat === cat && p.side === side);
   const torso = find('torso'); const hipX = torso ? torso.pivot.x : rig.parts[0]?.pivot.x ?? 0, hipY = torso ? torso.pivot.y : rig.parts[0]?.pivot.y ?? 0;
   const root = addBoneWorld(rig, 'Root', hipX, hipY, hipX, hipY - 2, null); const UP = (x: number, y: number, len: number, name: string, parent: string) => addBoneWorld(rig, name, x, y, x, y - len, parent);
