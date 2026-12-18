@@ -4,10 +4,11 @@ import type { Dir, Img, Key } from '../core/types';
 import { buildSampleProject } from '../core/sample';
 import { compositeFrame, blit, newImg, tint, floodPts, applyPoints, defaultPaint, hexToRgba, rgbaToHex, getPx } from '../core/pixels';
 import { D2R, apM, boneTip, newPose, renderRig, solveIK2, worldMats } from '../core/rig';
-import { ease, renderClipFrame, sampleTrack } from '../core/anim';
+import { ease, evalPose, renderClipFrame, sampleTrack } from '../core/anim';
 import { buildSheet } from '../core/exporter';
 import { buildVoxels, defaultCam, renderVoxels } from '../core/voxel';
 import { createClipEffect, defaultEffect } from '../core/effects';
+import { buildBridge, guideSkeleton, solveTracks } from '../core/rig3d';
 import { emit } from '../app/ui';
 
 let cache: ReturnType<typeof buildSampleProject> | null = null;
@@ -65,6 +66,24 @@ function Refine() { const p = sample(); const rig = p.character.rigs.left; const
   return <div className="flex gap-4 items-end"><div className="text-center"><ImgCanvas img={{ w: v.w, h: v.h, data: rest }} scale={4} /><div className="text-[10px] text-zinc-400">rest pose (exact source)</div></div><div className="text-center"><ImgCanvas img={{ w: v.w, h: v.h, data: rot }} scale={4} /><div className="text-[10px] text-amber-300">rigid rotation → jagged edges, fix by hand</div></div></div>; }
 function Render3D() { const p = sample(); const m = useMemo(() => buildVoxels({ front: p.character.views.front.img, back: p.character.views.back.img, left: p.character.views.left.img, right: p.character.views.right.img }, p.ref3d)!, [p]); const R = (yaw: number, pitch = 0) => renderVoxels(m, { ...defaultCam(), yaw, pitch }, 48, 64).img;
   return <div className="flex gap-2 items-end">{[0, Math.PI, Math.PI / 2, -Math.PI / 2].map((y, i) => <ImgCanvas key={i} img={R(y)} scale={2} />)}<div className="text-center"><ImgCanvas img={R(0.7, 0.3)} scale={3} /><div className="text-[10px] text-zinc-400">approximate volume (reference only)</div></div></div>; }
+/** The four directions of one 3D-solved walk frame, with the projected 3D skeleton guide on top. */
+function Bridge3D() {
+  const p = sample(); const clip = p.rigClips.find((c) => c.name === 'Walk')!; const t = 2; const bridge = buildBridge(p);
+  const src = evalPose(p.character.rigs.left, clip.tracks.left, t, clip.loop, clip.length).pose;
+  const z = 3;
+  return <div className="flex gap-3 flex-wrap justify-center">{(['front', 'back', 'left', 'right'] as Dir[]).map((d) => {
+    const tracks = d === 'left' ? clip.tracks.left : solveTracks(p, bridge, clip, 'left', d);
+    const img = renderClipFrame(p, { ...clip, tracks: { ...clip.tracks, [d]: tracks } }, d, t, { w: p.w, h: p.h });
+    const segs = guideSkeleton(p, bridge, 'left', src, d); const v = p.character.views[d];
+    return <div key={d} className="text-center"><div className="relative inline-block">
+      <ImgCanvas img={img} scale={z} />
+      <svg className="absolute inset-0" width={p.w * z} height={p.h * z}>
+        {segs.map((s) => <line key={s.key} x1={(s.a[0] + v.ox) * z} y1={(s.a[1] + v.oy) * z} x2={(s.b[0] + v.ox) * z} y2={(s.b[1] + v.oy) * z} stroke="#67e8f9" strokeWidth={2} strokeDasharray="4 3" opacity={0.85} />)}
+      </svg></div>
+      <div className={`text-[10px] ${d === 'left' ? 'text-cyan-300' : 'text-zinc-400'} capitalize`}>{d}{d === 'left' ? ' (source)' : ''}</div></div>;
+  })}</div>;
+}
+
 const CAPS: Record<string, { fa: string; en: string }> = {
   ui: { fa: 'نمای کلی رابط: ۱ نوار ابزار، ۲ فضاهای کاری، ۳ ابزارها، ۴ بوم، ۵ پنل ویژگی‌ها، ۶ خط زمان.', en: 'Interface overview: 1 toolbar, 2 workspaces, 3 tools, 4 canvas, 5 properties, 6 timeline.' },
   zoom: { fa: 'زوم صحیح: پیکسل‌ها هیچ‌وقت محو نمی‌شوند.', en: 'Integer zoom: pixels are never blurred.' }, tools: { fa: 'مداد، سطل رنگ و انتخاب روی شبکهٔ پیکسلی.', en: 'Pencil, bucket and selection on the pixel grid.' },
@@ -76,9 +95,10 @@ const CAPS: Record<string, { fa: string; en: string }> = {
   sheet: { fa: 'Sprite sheet واقعی چرخهٔ راه رفتن.', en: 'A real sprite sheet of the walk cycle.' }, refine: { fa: 'چرخش سخت لبه‌های دندانه‌دار می‌سازد؛ آن‌ها را دستی اصلاح کنید.', en: 'Rigid rotation makes jagged edges; refine them by hand.' },
   render3d: { fa: 'رندر چهار جهت و یک زاویهٔ ۳/۴ از حجم تقریبی.', en: 'Four directional renders plus a 3/4 view of the approximate volume.' },
   effects: { fa: 'در هر جفت تصویر، ژست ریگ یکسان است و تصویر راست افکت Magic Burst هم‌زمان را اضافه می‌کند.', en: 'Each pair uses the same rig pose; the right image adds a synchronized Magic Burst effect.' },
+  bridge3d: { fa: 'یک فریم از راه رفتن نمای چپ، با پل سه‌بعدی در هر چهار جهت پخش شده و راهنمای نقطه‌چین همان اسکلت سه‌بعدی است.', en: 'One left-view walk frame projected into all four directions by the 3D bridge; the dashed line is the same 3D skeleton.' },
   effectWorkflow: { fa: 'مسیر کار: پیش‌نویس تازه، تنظیم و preset، اعمال یا افزودن، سپس Bake و خروجی.', en: 'Workflow: fresh draft, tune and preset, Apply or Add, then Bake and export.' },
 };
-const MAP: Record<string, () => ReactNode> = { ui: UI, zoom: Zoom, tools: Tools, layers: Layers, timeline: Timeline, onion: Onion, parts: Parts, bones: Bones, pivot: Pivot, keys: Keys, walk: Walk, fourdir: FourDir, camera: Camera, sheet: Sheet, effects: EffectPreview, effectWorkflow: EffectWorkflow, refine: Refine, render3d: Render3D };
+const MAP: Record<string, () => ReactNode> = { ui: UI, zoom: Zoom, tools: Tools, layers: Layers, timeline: Timeline, onion: Onion, parts: Parts, bones: Bones, pivot: Pivot, keys: Keys, walk: Walk, fourdir: FourDir, camera: Camera, sheet: Sheet, effects: EffectPreview, effectWorkflow: EffectWorkflow, refine: Refine, render3d: Render3D, bridge3d: Bridge3D };
 export function Illustration({ id, lang }: { id: string; lang: 'fa' | 'en' }) { const C = MAP[id]; return C ? <Fig cap={CAPS[id]?.[lang] ?? ''}><C /></Fig> : null; }
 
 // ================= Exercises =================
