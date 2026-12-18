@@ -24,6 +24,14 @@ export function defaultEffect(kind: EffectKind = 'glow'): EffectSettings {
   return { ...preset, id: `effect:${Math.random().toString(36).slice(2, 10)}`, name: EFFECT_KINDS.find((e) => e.id === kind)?.name ?? 'Effect' };
 }
 
+/** Create a visibly distinct, unsaved draft; applying it remains a separate explicit action. */
+export function freshEffectDraft(kind: EffectKind, usedNames: Iterable<string>, serial = 1): { draft: EffectSettings; nextSerial: number } {
+  const draft = defaultEffect(kind), used = new Set(usedNames), base = draft.name;
+  let n = Math.max(1, Math.floor(Number.isFinite(serial) ? serial : 1));
+  do { draft.name = `${base} ${n++}`; } while (used.has(draft.name));
+  return { draft, nextSerial: n };
+}
+
 export function normalizeEffect(e: Partial<EffectSettings> | undefined, fallback = defaultEffect()): EffectSettings {
   const kind = EFFECT_KINDS.some((k) => k.id === e?.kind) ? e!.kind as EffectKind : fallback.kind;
   const num = (v: unknown, d: number, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d;

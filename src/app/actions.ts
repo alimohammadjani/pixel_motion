@@ -56,6 +56,7 @@ export function setDuration(i: number, ms: number) { store.commit('Frame duratio
 export function setFps(fps: number) { store.commit('FPS'); const a = curAnim(); a.fps = clamp(Math.round(fps), 1, 60); a.frames.forEach((f) => (f.duration = Math.round(1000 / a.fps))); store.touch(); emit('anim:fps'); }
 export function toggleOnion() { const o = ui.get().onion; ui.set({ onion: { ...o, on: !o.on } }); emit('onion:toggle'); }
 export function togglePlay(reverse = false) { applyFloat(); const s = ui.get(); ui.set({ playing: !s.playing || s.reverse !== reverse, reverse }); if (!s.playing) emit('play'); }
+export function toggleEffectPlay() { const playing = !ui.get().effectPlaying; ui.set({ effectPlaying: playing }); if (playing) emit('effect:play'); }
 
 // ---------- animations ----------
 export function addAnim(name?: string, dir: Dir | 'none' = 'none') { store.commit('Add animation'); const a = newAnim(store.p, name ?? `Animation ${store.p.anims.length + 1}`, dir); store.p.anims.push(a); store.touch(); ui.set({ animId: a.id, frameIdx: 0 }); }

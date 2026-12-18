@@ -25,13 +25,15 @@ Ubuntu: install Node 20+ (`sudo apt install nodejs npm` or nvm), then the comman
 | Character Setup | Four reference views with offset/opacity/scale, compare + overlay view, centreline/ground/marker guides, proportion report, assisted segmentation (colour region, connected component, rectangle, lasso, brushes, background detection, marker-driven humanoid split), extraction to parts with editable masks and pivots (source image is never modified) |
 | Rigging | Bone creation/deletion/rename/reparent (world transform preserved), lock/hide, joint & length editing, auto-rig from part pivots or directly from image regions (no Parts required), rigid whole-image object binding, attach/detach parts, pose mode (rotate / translate / scale), 2-bone IK with bend toggle, rotation snap, mirror pose, mirror rig left↔right |
 | Animation Studio | Clip templates: Idle, Walk, Run, Jump, Fall, Land, Attack, Heavy Attack, Hurt, Death, Cast Spell, Interact, Custom; procedural settings (strength, bob, swing, hair/cloth follow-through, overshoot, anticipation); auto-keying; draggable keyframes; editable curves; Step/Linear/Ease In/Out/In-Out; four-direction clips with shared timing, copy/mirror between directions, synchronized clip effects and project-canvas previews; **bake to independent, editable raster layer stacks** |
-| Effects | Six deterministic ready-made effects (Glow, Sparkles, Smoke, Hit Flash, Speed Lines, Magic Burst), editable color/secondary color/intensity/speed/density/size/seed, custom project presets, live playback on either a rig clip or raster animation, per-frame/whole-animation Apply/Update/Clear, and clip Bake to exportable RGBA cels |
+| Effects | Six deterministic ready-made effects (Glow, Sparkles, Smoke, Hit Flash, Speed Lines, Magic Burst), visibly named New draft creation with confirmation, editable color/secondary color/intensity/speed/density/size/seed, custom project presets, live playback on either a rig clip or raster animation, per-frame/whole-animation Apply/Update/Clear, and clip Bake to exportable RGBA cels |
 | 2.5D / 3D Reference | Approximate volume (visual hull) from four silhouettes with manual depth/roundness, OBJ/GLB import, orthographic/perspective camera, turntable, lighting, depth view, point-sampled render at chosen size, export PNG / four directions, send to a Reference layer |
-| Learning Center | 9 courses, 31 lessons (Persian default + English), illustrations generated locally by the app's own engines, interactive exercises, auto-detected steps, search, progress tracking, repeatable lessons, shortcut reference, context help (F1) |
+| Learning Center | 9 courses, 36 lessons (Persian default + English), illustrations generated locally by the app's own engines, interactive exercises, auto-detected steps, search, progress tracking, repeatable lessons, shortcut reference, context help (F1) |
+
+Course 9 is a six-lesson practical Effects pathway: target/preview, New draft, settings/presets, raster Apply/Update/Clear, rig synchronization/Bake/export, and save/reopen. Its steps use real app events and remain checked when **Open in the app** switches workspaces and you return. A New draft has a unique visible name and confirmation toast but remains unsaved until Apply/Add.
 
 ### Effect preview and Bake semantics
 
-Rig previews, all four direction thumbnails, Effects playback, and Bake share `renderClipFrame`: they evaluate the same pose and effect time (`frame / fps`) on the **project canvas**, including each view's `ox/oy` placement. Animation Studio applies its selected rotation snap to both its previews and Bake. Tutorial sheets intentionally remain source-space, rig-only illustrations.
+Rig previews, all four direction thumbnails, Effects playback, and Bake share `renderClipFrame`: they evaluate the same pose and effect time (`frame / fps`) on the **project canvas**, including each view's `ox/oy` placement. Animation Studio applies its selected rotation snap to both its previews and Bake. Walk/sheet tutorial illustrations intentionally remain source-space and rig-only; Effects lessons use the same project-canvas renderer with synchronized effects.
 
 Every Bake creates a **new animation with a fresh base/effect layer stack in clip order**. Reordering, removing, disabling, or prepending clip effects and then Baking again cannot reorder or overwrite earlier Bakes, other directions, or manual cel/layer edits. Baked effects are ordinary editable RGBA layers/cels with saved settings, so PNG, sequence, sheet, and GIF export use the normal compositor. Reference layers are never exported; background layers are included only when the export option is enabled.
 
@@ -59,7 +61,7 @@ core/effects.ts    six deterministic effects, stack compositing, editable effect
 core/exporter.ts   PNG encoder, sprite sheets, GIF, ZIP, Godot/Unity/generic metadata
 core/checks.ts     consistency checks   core/voxel.ts  2.5D/3D   core/assist.ts  optional assistant   core/sample.ts  sample characters
 app/               UI state, actions, shortcuts, commands     ui/ workspaces/   React UI     tutorials/   lessons, illustrations, exercises
-tests/             core, image-rig/effect, viewport, and 3D regressions; scripts/ has smoke/persistence checks
+tests/             core, image-rig/effect, tutorial-data, viewport, and 3D regressions; scripts/ has smoke/persistence checks
 ```
 
 ## Project format (`*.pmstudio.json`, version 1)

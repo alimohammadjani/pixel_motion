@@ -17,7 +17,7 @@ export interface UIState {
   dir: Dir; clipId: string | null; clipT: number; clipPlaying: boolean; effectPlaying: boolean; effectClipId: string | null; selBone: string | null; selPart: string | null; tempPose: Record<string, PoseVal>;
   issues: Issue[] | null; showIssues: boolean; panelW: number; timelineH: number; tab: string;
   modal: Modal; toasts: Toast[]; busy: { label: string; done: number; total: number } | null;
-  lang: 'fa' | 'en'; completed: string[]; lessonId: string | null; welcomed: boolean;
+  lang: 'fa' | 'en'; completed: string[]; lessonId: string | null; lessonStarts: Record<string, number>; lessonTicks: Record<string, boolean[]>; welcomed: boolean;
 }
 const PERSIST: (keyof UIState)[] = ['ws', 'color', 'color2', 'recent', 'brush', 'pixelPerfect', 'grid', 'bg', 'rulers', 'onion', 'panelW', 'timelineH', 'lang', 'completed', 'welcomed', 'thumb', 'tab'];
 const initial: UIState = {
@@ -26,7 +26,7 @@ const initial: UIState = {
   onion: { on: false, prev: 1, next: 1, opacity: 0.4 }, sel: null, float: null,
   dir: 'front', clipId: null, clipT: 0, clipPlaying: false, effectPlaying: false, effectClipId: null, selBone: null, selPart: null, tempPose: {},
   issues: null, showIssues: true, panelW: 300, timelineH: 270, tab: 'tool', modal: null, toasts: [], busy: null,
-  lang: 'fa', completed: [], lessonId: null, welcomed: false,
+  lang: 'fa', completed: [], lessonId: null, lessonStarts: {}, lessonTicks: {}, welcomed: false,
 };
 let state: UIState = { ...initial };
 try { const saved = JSON.parse(localStorage.getItem('pm.ui') || '{}'); for (const k of PERSIST) if (saved[k] !== undefined) (state as unknown as Record<string, unknown>)[k] = saved[k]; } catch { /* ignore corrupt prefs */ }

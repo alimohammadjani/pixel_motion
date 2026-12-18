@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { autoImageRig, autoRigidImageRig, boundPixelCount } from '../src/core/imageRig';
 import { bakeClip, evalPose, newRigClip, renderClipFrame } from '../src/core/anim';
 import { mirrorRig, newPose, renderRig } from '../src/core/rig';
-import { BUILTIN_EFFECTS, applyEffect, clearEffect, compositeEffectPreview, compositeEffectStack, createClipEffect, createEffectLayer, defaultEffect, renderEffect } from '../src/core/effects';
+import { BUILTIN_EFFECTS, applyEffect, clearEffect, compositeEffectPreview, compositeEffectStack, createClipEffect, createEffectLayer, defaultEffect, freshEffectDraft, renderEffect } from '../src/core/effects';
 import { blit, exportFrame, flipH, getPx, newImg, setPx } from '../src/core/pixels';
 import { deserialize, makeFrame, newProject, serialize, validateProject } from '../src/core/store';
 import { buildSampleProject, CHAR_MARKERS, drawCharacter } from '../src/core/sample';
@@ -71,6 +71,15 @@ describe('image-only rigging', () => {
 
 describe('effects engine and editable layers', () => {
   const source = () => { const img = newImg(24, 24); for (let y = 6; y < 18; y++) for (let x = 6; x < 18; x++) setPx(img.data, 24, x, y, [80, 120, 200, 255]); return img; };
+  it('creates visibly unique fresh drafts without changing built-in presets', () => {
+    const first = freshEffectDraft('glow', ['Glow 1', 'Glow 2']);
+    expect(first.draft.name).toBe('Glow 3'); expect(first.nextSerial).toBe(4); expect(first.draft.id).not.toBe(BUILTIN_EFFECTS[0].id);
+    const second = freshEffectDraft('glow', new Set(['Glow 1', 'Glow 2', first.draft.name]), first.nextSerial);
+    expect(second.draft.name).toBe('Glow 4'); expect(second.draft.id).not.toBe(first.draft.id);
+    expect(freshEffectDraft('magic', ['Magic Burst 1']).draft.name).toBe('Magic Burst 2');
+    expect(freshEffectDraft('glow', [], 0).draft.name).toBe('Glow 1');
+    expect(BUILTIN_EFFECTS[0].name).toBe('Soft Glow');
+  });
   it('renders all six ready-made effects deterministically and honours zero intensity', () => {
     expect(BUILTIN_EFFECTS.map((e) => e.kind)).toEqual(['glow', 'sparkles', 'smoke', 'flash', 'speedLines', 'magic']);
     for (const preset of BUILTIN_EFFECTS) {

@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { store, useProject } from '../core/store';
 import { uid, type ClipEffect, type EffectKind, type EffectSettings } from '../core/types';
-import { BUILTIN_EFFECTS, EFFECT_KINDS, applyEffect, clearEffect, compositeEffectPreview, createClipEffect, createEffectLayer, defaultEffect, normalizeEffect } from '../core/effects';
+import { BUILTIN_EFFECTS, EFFECT_KINDS, applyEffect, clearEffect, compositeEffectPreview, createClipEffect, createEffectLayer, defaultEffect, freshEffectDraft, normalizeEffect } from '../core/effects';
 import { bakeClip, frameAtTime, renderClipFrame } from '../core/anim';
-import { confirmDo, deleteLayer, updateLayer } from '../app/actions';
+import { confirmDo, deleteLayer, toggleEffectPlay, updateLayer } from '../app/actions';
 import { emit, toast, ui, useUI } from '../app/ui';
 import Stage, { drawData } from '../ui/Stage';
 import { Btn, Icon, Num, Row, Section, Select, Slider, TextIn } from '../ui/kit';
@@ -23,10 +23,11 @@ export default function Effects() {
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [selectedClipEffectId, setSelectedClipEffectId] = useState<string | null>(null);
   const [presetId, setPresetId] = useState('builtin:glow');
+  const draftSerials = useRef<Partial<Record<EffectKind, number>>>({});
   const selectedLayer = !clip ? p.layers.find((l) => l.id === selectedLayerId && l.kind === 'effect') ?? null : null;
   const selectedClipEffect = clip?.effects?.find((e) => e.id === selectedClipEffectId) ?? null;
   const effectLayers = p.layers.filter((l) => l.kind === 'effect'); const clipEffects = clip?.effects ?? [];
-  const patch = (v: Partial<EffectSettings>) => setDraft((d) => ({ ...d, ...v }));
+  const patch = (v: Partial<EffectSettings>) => { setDraft((d) => ({ ...d, ...v })); emit('effect:edit'); };
   const clearSelection = () => { setSelectedLayerId(null); setSelectedClipEffectId(null); };
 
   // Load editable settings only when the selected instance/target changes, not on every playback frame.
@@ -56,7 +57,7 @@ export default function Effects() {
 
   const choosePreset = (id: string) => {
     const e = [...BUILTIN_EFFECTS, ...p.effectPresets].find((x) => x.id === id); if (!e) return;
-    setPresetId(id); clearSelection(); setDraft(normalizeEffect(e, e));
+    setPresetId(id); clearSelection(); setDraft(normalizeEffect(e, e)); emit('effect:choose');
   };
   const chooseLayer = (id: string) => {
     if (clip || !frame) return; const layer = p.layers.find((l) => l.id === id && l.kind === 'effect'); if (!layer) return;
@@ -71,8 +72,16 @@ export default function Effects() {
     clearSelection(); setPresetId('');
     if (value.startsWith('clip:')) ui.set({ effectClipId: value.slice(5), frameIdx: 0, effectPlaying: false, clipPlaying: false });
     else ui.set({ effectClipId: null, animId: value.slice(5), frameIdx: 0, effectPlaying: false, clipPlaying: false });
+    emit('effect:target');
   };
-  const newDraft = () => { clearSelection(); setPresetId(''); setDraft(defaultEffect(draft.kind)); };
+  const newDraft = () => {
+    const used = [...BUILTIN_EFFECTS, ...p.effectPresets].map((e) => e.name)
+      .concat(p.layers.filter((l) => l.kind === 'effect').map((l) => l.name), p.rigClips.flatMap((c) => c.effects ?? []).map((e) => e.settings.name));
+    const fresh = freshEffectDraft(draft.kind, used, draftSerials.current[draft.kind]);
+    draftSerials.current[draft.kind] = fresh.nextSerial;
+    clearSelection(); setPresetId(''); setDraft(fresh.draft); ui.set({ effectPlaying: false });
+    emit('effect:new'); toast(`New effect draft “${fresh.draft.name}” created. Tune it, then Apply or Add it to the target.`, 'ok');
+  };
   const savePreset = () => {
     const name = draft.name.trim(); if (!name) return toast('Give the preset a name first.', 'error');
     store.commit('Save effect preset'); const existing = p.effectPresets.find((e) => e.id === presetId);
@@ -83,7 +92,8 @@ export default function Effects() {
   const removePreset = (id = presetId) => {
     const existing = p.effectPresets.find((e) => e.id === id); if (!existing) return;
     if (!confirmDo(`Delete custom preset “${existing.name}”? Clip effects and applied layers are not changed.`)) return;
-    store.commit('Delete effect preset'); p.effectPresets = p.effectPresets.filter((e) => e.id !== existing.id); store.touch(); newDraft(); emit('effect:preset');
+    store.commit('Delete effect preset'); p.effectPresets = p.effectPresets.filter((e) => e.id !== existing.id); store.touch();
+    clearSelection(); setPresetId(''); setDraft(defaultEffect(draft.kind)); emit('effect:preset'); toast('Preset deleted. The current target and applied effects were not changed.', 'ok');
   };
 
   const applyClip = () => {
@@ -128,7 +138,7 @@ export default function Effects() {
     const e = clip?.effects?.find((x) => x.id === id); if (!e) return;
     store.commit('Toggle clip effect'); e.enabled = !e.enabled; store.touch();
   };
-  const setKind = (kind: EffectKind) => { const d = defaultEffect(kind); setDraft({ ...d, id: draft.id, name: draft.name }); setPresetId(''); };
+  const setKind = (kind: EffectKind) => { const d = defaultEffect(kind); setDraft({ ...d, id: draft.id, name: draft.name }); setPresetId(''); emit('effect:edit'); };
   const goFrame = (i: number) => {
     const next = Math.max(0, Math.min(length - 1, i)); ui.set({ frameIdx: next, effectPlaying: false });
     if (!clip && selectedLayer) { const e = raster.frames[next].effects?.[selectedLayer.id] ?? selectedLayer.effect; if (e) setDraft(normalizeEffect(e, e)); }
@@ -158,7 +168,7 @@ export default function Effects() {
   return (
     <div className="flex flex-1 min-h-0">
       <div className="w-60 shrink-0 border-r border-white/10 bg-[#1a1b20] overflow-y-auto">
-        <Section title="Ready-made / test effects" right={<Btn small icon="plus" title="New draft" onClick={newDraft} />}>
+        <Section title="Ready-made / test effects" right={<Btn small icon="plus" title="New draft" aria-label="New draft" onClick={newDraft} />}>
           <div className="space-y-1">{BUILTIN_EFFECTS.map((e) => <button key={e.id} onClick={() => choosePreset(e.id)} className={`w-full flex items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] ${presetId === e.id ? 'bg-cyan-500/20 text-cyan-100' : 'hover:bg-white/5 text-zinc-300'}`}><ColorDot color={e.color} size={14} /><span className="flex-1">{e.name}</span><Icon n="wand" s={12} /></button>)}</div>
           <div className="text-[11px] text-zinc-500">Every built-in and test preset works on both rig clips and raster animations.</div>
         </Section>
@@ -191,7 +201,7 @@ export default function Effects() {
         <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 border-b border-white/10 bg-[#17181c] text-[12px]">
           <span className="text-zinc-500">Target</span><Select w="w-64" value={targetId} onChange={chooseTarget} options={[...p.rigClips.map((c) => [`clip:${c.id}`, `Rig clip · ${c.name} · ${c.length}f`] as [string, string]), ...p.anims.map((a) => [`anim:${a.id}`, `Raster · ${a.name} · ${a.frames.length}f`] as [string, string])]} />
           {clip && <DirTabs dir={s.dir} onChange={(d) => ui.set({ dir: d, frameIdx: 0, effectPlaying: false })} />}
-          <Btn small icon="left" onClick={() => goFrame(frameIdx - 1)} /><Btn small icon={s.effectPlaying ? 'pause' : 'play'} active={s.effectPlaying} onClick={() => ui.set({ effectPlaying: !s.effectPlaying })} /><Btn small icon="right" onClick={() => goFrame(frameIdx + 1)} />
+          <Btn small icon="left" title="Previous frame" onClick={() => goFrame(frameIdx - 1)} /><Btn small icon={s.effectPlaying ? 'pause' : 'play'} title={s.effectPlaying ? 'Pause effect preview' : 'Play effect preview'} aria-label={s.effectPlaying ? 'Pause effect preview' : 'Play effect preview'} active={s.effectPlaying} onClick={toggleEffectPlay} /><Btn small icon="right" title="Next frame" onClick={() => goFrame(frameIdx + 1)} />
           <span className="tabular-nums text-zinc-400">Frame {frameIdx + 1}/{length} · {fps} FPS</span>
           <span className="ml-auto text-cyan-300/80 text-[11px]">● {clip ? 'Rig + effects · synchronized' : 'Live draft preview'}</span>
         </div>
