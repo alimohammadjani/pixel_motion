@@ -8,6 +8,10 @@ interface Props {
   rig: Rig; w: number; h: number; pose: Record<string, PoseVal>; opacity?: Record<string, number>; mode: 'edit' | 'pose'; tool: 'select' | 'create' | 'ik';
   selBone: string | null; onSelect: (id: string | null) => void; onBegin: (label: string) => void; onPose: (pose: Record<string, PoseVal>, changed: string[]) => void; onRestChange: () => void;
   onCreate: (jx: number, jy: number, tx: number, ty: number, parent: string | null) => void; ghost?: Img | null; showGhost?: boolean; snap?: number; bend?: 1 | -1; fitKey: string; showParts?: boolean; extraDeps?: unknown[]; bg?: 'checker' | 'dark' | 'light' | 'green';
+  /** Source-to-canvas placement for artwork, overlays, and pointer hit-testing. */
+  ox?: number; oy?: number;
+  /** Optional shared clip renderer; when present it replaces the default rig render on the same canvas. */
+  renderFrame?: () => Img;
 }
 type Hit = { id: string; part: 'tip' | 'joint' | 'body' } | null;
 const norm = (r: number) => Math.atan2(Math.sin(r), Math.cos(r));
@@ -27,8 +31,10 @@ export default function RigStage(props: Props) {
     }
     return best;
   };
-  const onPointer = (e: PtrEvt) => {
-    const pr = P.current; const bones = pr.rig.bones; const byId = (id: string) => bones.find((b) => b.id === id)!;
+  const onPointer = (evt: PtrEvt) => {
+    const pr = P.current;
+    const e: PtrEvt = { ...evt, x: evt.x - (pr.ox ?? 0), y: evt.y - (pr.oy ?? 0), ix: evt.ix - (pr.ox ?? 0), iy: evt.iy - (pr.oy ?? 0) };
+    const bones = pr.rig.bones; const byId = (id: string) => bones.find((b) => b.id === id)!;
     if (e.type === 'down' && e.button === 0) {
       const ht = hit(e.x, e.y);
       if (pr.tool === 'create' && pr.mode === 'edit') {
@@ -61,11 +67,16 @@ export default function RigStage(props: Props) {
     }
   };
   const draw = (ctx: CanvasRenderingContext2D) => {
-    const pr = P.current; if (pr.ghost && pr.showGhost) drawData(ctx, pr.ghost.data, pr.ghost.w, pr.ghost.h, 0, 0, 0.3);
-    const pose = pr.mode === 'pose' ? pr.pose : {}; const out = renderRig(pr.rig, pose, pr.w, pr.h, { snap: pr.snap, opacity: pr.opacity }); drawData(ctx, out, pr.w, pr.h);
+    const pr = P.current; const imageMode = pr.rig.source === 'image' || (!pr.rig.source && !!pr.rig.imageBinding && !pr.rig.parts.length);
+    if (pr.ghost && pr.showGhost && !imageMode) drawData(ctx, pr.ghost.data, pr.ghost.w, pr.ghost.h, pr.ox ?? 0, pr.oy ?? 0, 0.3);
+    if (pr.renderFrame) { const out = pr.renderFrame(); drawData(ctx, out.data, out.w, out.h); return; }
+    const pose = pr.mode === 'pose' ? pr.pose : {};
+    const rendered = renderRig(pr.rig, pose, pr.w, pr.h, { ox: pr.ox, oy: pr.oy, snap: pr.snap, opacity: pr.opacity, image: pr.ghost });
+    drawData(ctx, rendered, pr.w, pr.h);
   };
   const overlay = (ctx: CanvasRenderingContext2D, zoom: number) => {
-    const pr = P.current; const W: Record<string, M> = mats(pr); ctx.lineWidth = 1.3 / zoom; ctx.font = `${10 / zoom}px sans-serif`;
+    const pr = P.current; ctx.save(); ctx.translate(pr.ox ?? 0, pr.oy ?? 0);
+    const W: Record<string, M> = mats(pr); ctx.lineWidth = 1.3 / zoom; ctx.font = `${10 / zoom}px sans-serif`;
     if (pr.showParts) for (const pt of pr.rig.parts) { const bone = pt.bone ? W[pt.bone] : null; void bone; }
     for (const b of pr.rig.bones) {
       if (b.hidden) continue; const J = apM(W[b.id], 0, 0), T = boneTip(W[b.id], b); const sel = b.id === pr.selBone; const ang = Math.atan2(T[1] - J[1], T[0] - J[0]); const L = Math.hypot(T[0] - J[0], T[1] - J[1]); const wd = Math.min(1.6, L * 0.18);
@@ -77,6 +88,7 @@ export default function RigStage(props: Props) {
     }
     for (const pt of pr.rig.parts) { const W0 = worldMats(pr.rig.bones); const M0 = pt.bone && W[pt.bone] && W0[pt.bone] ? mixM(W[pt.bone], invM(W0[pt.bone])) : IDM; const [x, y] = apM(M0, pt.pivot.x, pt.pivot.y); ctx.strokeStyle = 'rgba(255,211,77,0.8)'; ctx.beginPath(); ctx.moveTo(x - 1.2, y); ctx.lineTo(x + 1.2, y); ctx.moveTo(x, y - 1.2); ctx.lineTo(x, y + 1.2); ctx.stroke(); }
     const d = drag.current; if (d?.part === 'create' && d.start && d.cur) { ctx.strokeStyle = '#22d3ee'; ctx.setLineDash([2 / zoom, 2 / zoom]); ctx.beginPath(); ctx.moveTo(d.start[0], d.start[1]); ctx.lineTo(d.cur[0], d.cur[1]); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.restore();
   };
   void D2R;
   return <Stage w={w} h={h} draw={draw} overlay={overlay} deps={props.extraDeps ?? []} onPointer={onPointer} bg={props.bg ?? 'checker'} grid cursor={tool === 'create' && mode === 'edit' ? 'crosshair' : 'pointer'} fitKey={props.fitKey} redrawRef={redraw} />;

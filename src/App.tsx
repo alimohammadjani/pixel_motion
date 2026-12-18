@@ -10,11 +10,12 @@ import PixelEditor from './workspaces/PixelEditor';
 import CharacterSetup from './workspaces/CharacterSetup';
 import Rigging from './workspaces/Rigging';
 import AnimationStudio from './workspaces/AnimationStudio';
+import Effects from './workspaces/Effects';
 import Reference3D from './workspaces/Reference3D';
 import LearningCenter from './tutorials/LearningCenter';
 import { CONTEXT_LESSON } from './tutorials/lessons';
 
-const WORKSPACES: [WS, string, string][] = [['pixel', 'Pixel Editor', 'brush'], ['character', 'Character Setup', 'user'], ['rigging', 'Rigging', 'bone'], ['animation', 'Animation Studio', 'film'], ['ref3d', '2.5D / 3D Reference', 'cube'], ['learn', 'Learning Center', 'book']];
+const WORKSPACES: [WS, string, string][] = [['pixel', 'Pixel Editor', 'brush'], ['character', 'Character Setup', 'user'], ['rigging', 'Rigging', 'bone'], ['animation', 'Animation Studio', 'film'], ['effects', 'Effects', 'wand'], ['ref3d', '2.5D / 3D Reference', 'cube'], ['learn', 'Learning Center', 'book']];
 const tip = (label: string, id: string) => { const k = SHORTCUTS.find((s) => s.id === id)?.key; return k ? `${label} (${pretty(k)})` : label; };
 function HoverCoords() { useSyncExternalStore((f) => { hoverInfo.subs.add(f); return () => { hoverInfo.subs.delete(f); }; }, () => `${hoverInfo.x},${hoverInfo.y}`); return <span className="tabular-nums w-20">x {hoverInfo.x} y {hoverInfo.y}</span>; }
 
@@ -61,9 +62,9 @@ export default function App() {
         </span>
       </div>
       <div className="flex items-center gap-0.5 px-2 h-9 border-b border-white/10 bg-[#141519] shrink-0">
-        {WORKSPACES.map(([w, label, ic], i) => <button key={w} onClick={() => go(w)} title={`${label} (Alt+${i + 1})`} className={`flex items-center gap-1.5 px-3 h-7 rounded text-[12px] ${s.ws === w ? 'bg-cyan-500/20 text-cyan-100 ring-1 ring-cyan-400/40' : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'}`}><Icon n={ic === 'brush' ? 'pencil' : ic} s={14} />{label}</button>)}
+        {WORKSPACES.map(([w, label, ic]) => <button key={w} onClick={() => go(w)} title={tip(label, 'ws.' + w)} className={`flex items-center gap-1.5 px-3 h-7 rounded text-[12px] ${s.ws === w ? 'bg-cyan-500/20 text-cyan-100 ring-1 ring-cyan-400/40' : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'}`}><Icon n={ic === 'brush' ? 'pencil' : ic} s={14} />{label}</button>)}
       </div>
-      <div className="flex-1 min-h-0 flex">{s.ws === 'pixel' ? <PixelEditor /> : s.ws === 'character' ? <CharacterSetup /> : s.ws === 'rigging' ? <Rigging /> : s.ws === 'animation' ? <AnimationStudio /> : s.ws === 'ref3d' ? <Reference3D /> : <LearningCenter />}</div>
+      <div className="flex-1 min-h-0 flex">{s.ws === 'pixel' ? <PixelEditor /> : s.ws === 'character' ? <CharacterSetup /> : s.ws === 'rigging' ? <Rigging /> : s.ws === 'animation' ? <AnimationStudio /> : s.ws === 'effects' ? <Effects /> : s.ws === 'ref3d' ? <Reference3D /> : <LearningCenter />}</div>
       <div className="h-6 shrink-0 flex items-center gap-4 px-3 border-t border-white/10 bg-[#17181c] text-[11px] text-zinc-500">
         <span>{p.w}×{p.h}</span>{s.ws === 'pixel' && <><HoverCoords /><span>Tool: <b className="text-zinc-300">{s.tool}</b></span></>}<span className="truncate">Undo: {meta.undoLabel ?? '—'}</span>
         {s.busy && <span className="flex items-center gap-2 text-cyan-300">{s.busy.label} {s.busy.done}/{s.busy.total}<span className="w-32 h-1.5 bg-white/10 rounded overflow-hidden inline-block"><span className="block h-full bg-cyan-400" style={{ width: `${(s.busy.done / Math.max(1, s.busy.total)) * 100}%` }} /></span></span>}

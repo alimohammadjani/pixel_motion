@@ -18,6 +18,7 @@ export const SHORTCUTS: Shortcut[] = [
   S('file.import', 'ctrl+i', 'Import image', 'File'), S('file.export', 'ctrl+e', 'Export', 'File'), S('app.search', 'ctrl+k', 'Search commands', 'App'), S('app.help', 'f1', 'Open Learning Center', 'App'), S('app.settings', 'ctrl+,', 'Settings', 'App'),
   S('ws.pixel', 'alt+1', 'Pixel Editor workspace', 'Workspaces'), S('ws.character', 'alt+2', 'Character Setup workspace', 'Workspaces'), S('ws.rigging', 'alt+3', 'Rigging workspace', 'Workspaces'),
   S('ws.animation', 'alt+4', 'Animation Studio workspace', 'Workspaces'), S('ws.ref3d', 'alt+5', '2.5D / 3D Reference workspace', 'Workspaces'), S('ws.learn', 'alt+6', 'Learning Center', 'Workspaces'),
+  S('ws.effects', 'alt+7', 'Effects Studio workspace', 'Workspaces'),
 ];
 export const keyFor = (id: string) => SHORTCUTS.find((s) => s.id === id)?.key;
 export const pretty = (k: string) => k.split('+').map((p) => ({ ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', enter: 'Enter', delete: 'Del', backspace: '⌫' }[p] ?? p.toUpperCase())).join('+');

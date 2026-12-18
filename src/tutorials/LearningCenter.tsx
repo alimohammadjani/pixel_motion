@@ -11,9 +11,9 @@ const UI_TXT = {
   en: { search: 'Search lessons…', progress: 'Progress', start: 'Start', next: 'Next lesson', prev: 'Previous lesson', restart: 'Restart lesson', done: 'Mark as completed', undone: 'Completed ✓ (undo)', steps: 'Hands-on steps', try: 'Open in the app', home: 'Learning Center', shortcuts: 'Keyboard shortcuts', none: 'No lessons found.', auto: 'detected automatically', samples: 'Sample projects', intro: 'Interactive, illustrated courses. Every lesson is repeatable and your progress is saved.' },
 };
 export default function LearningCenter() {
-  const s = useUI(); const seen = useEvents(); const lang = s.lang; const t = UI_TXT[lang]; const [q, setQ] = useState(''); const [ticks, setTicks] = useState<Record<string, boolean[]>>({}); const [start, setStart] = useState<Record<string, number>>({});
+  const s = useUI(); const seen = useEvents(); const lang = s.lang; const t = UI_TXT[lang]; const [q, setQ] = useState(''); const ticks = s.lessonTicks; const start = s.lessonStarts;
   const lesson = LESSONS.find((l) => l.id === s.lessonId) ?? null; const special = s.lessonId === '__shortcuts';
-  useEffect(() => { if (lesson && !start[lesson.id]) setStart((m) => ({ ...m, [lesson.id]: Date.now() })); }, [lesson?.id]);
+  useEffect(() => { if (lesson && start[lesson.id] === undefined) ui.set({ lessonStarts: { ...ui.get().lessonStarts, [lesson.id]: Date.now() } }); }, [lesson?.id]);
   const idx = lesson ? LESSONS.indexOf(lesson) : -1; const doneCount = s.completed.length;
   const results = useMemo(() => { const k = q.trim().toLowerCase(); if (!k) return null; return LESSONS.filter((l) => [l.fa, l.en].some((x) => (x.title + ' ' + x.body + ' ' + x.steps.join(' ')).toLowerCase().includes(k))); }, [q]);
   const open = (id: string | null) => ui.set({ lessonId: id });
@@ -50,11 +50,11 @@ export default function LearningCenter() {
               <p className="text-zinc-300 leading-8 text-[14px]">{lesson[lang].body}</p>
               <div className="space-y-3">{lesson.illus.map((i) => <Illustration key={i} id={i} lang={lang} />)}</div>
               <div className="rounded-lg border border-white/10 bg-white/[0.03] p-4"><div className="flex items-center gap-2 mb-2"><span className="font-medium text-zinc-100">{t.steps}</span>{lesson.go && <span className="ms-auto" dir="ltr"><Btn small icon="right" onClick={() => { ui.set({ ws: lesson.go! }); emit('ws:' + lesson.go); }}>{t.try}</Btn></span>}</div>
-                <div className="space-y-1.5">{lesson[lang].steps.map((st, i) => { const d = stepDone(lesson, i); const ev = lesson.events[i]; return <label key={i} className="flex items-start gap-2 text-[13px] text-zinc-300 cursor-pointer"><input type="checkbox" checked={d} onChange={(e) => setTicks((m) => { const a = [...(m[lesson.id] ?? [])]; a[i] = e.target.checked; return { ...m, [lesson.id]: a }; })} className="mt-1 accent-emerald-400" /><span className={d ? 'line-through text-zinc-500' : ''}>{st}{ev && !d && <em className="text-[10px] text-cyan-400/70 not-italic ms-2">({t.auto})</em>}</span></label>; })}</div></div>
+                <div className="space-y-1.5">{lesson[lang].steps.map((st, i) => { const d = stepDone(lesson, i); const ev = lesson.events[i]; return <label key={i} className="flex items-start gap-2 text-[13px] text-zinc-300 cursor-pointer"><input type="checkbox" checked={d} onChange={(e) => { const a = [...(ticks[lesson.id] ?? [])]; a[i] = e.target.checked; ui.set({ lessonTicks: { ...ui.get().lessonTicks, [lesson.id]: a } }); }} className="mt-1 accent-emerald-400" /><span className={d ? 'line-through text-zinc-500' : ''}>{st}{ev && !d && <em className="text-[10px] text-cyan-400/70 not-italic ms-2">({t.auto})</em>}</span></label>; })}</div></div>
               {lesson.ex && <div dir="ltr"><Exercise id={lesson.ex} /></div>}
               <div className="flex flex-wrap items-center gap-2 pt-2" dir={rtl ? 'rtl' : 'ltr'}>
                 <Btn disabled={idx <= 0} onClick={() => open(LESSONS[idx - 1].id)}>{rtl ? '→' : '←'} {t.prev}</Btn>
-                <Btn onClick={() => { setStart((m) => ({ ...m, [lesson.id]: Date.now() })); setTicks((m) => ({ ...m, [lesson.id]: [] })); }} icon="rot">{t.restart}</Btn>
+                <Btn onClick={() => ui.set({ lessonStarts: { ...ui.get().lessonStarts, [lesson.id]: Date.now() }, lessonTicks: { ...ui.get().lessonTicks, [lesson.id]: [] } })} icon="rot">{t.restart}</Btn>
                 <Btn active={s.completed.includes(lesson.id)} icon="check" onClick={() => toggleDone(lesson)}>{s.completed.includes(lesson.id) ? t.undone : t.done}</Btn>
                 <Btn disabled={idx >= LESSONS.length - 1} onClick={() => open(LESSONS[idx + 1].id)}>{t.next} {rtl ? '←' : '→'}</Btn>
               </div>

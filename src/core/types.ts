@@ -8,9 +8,19 @@ export const uid = () => Math.random().toString(36).slice(2, 10);
 
 export interface Layer {
   id: string; name: string; visible: boolean; locked: boolean; alphaLock: boolean; opacity: number;
-  kind: 'normal' | 'reference' | 'background' | 'group'; parent: string | null;
+  kind: 'normal' | 'reference' | 'background' | 'group' | 'effect'; parent: string | null;
+  /** Default settings for an editable effect layer. Frame.effects can override them per cel. */
+  effect?: EffectSettings;
+  /** Provenance for an independent raster stack created by one Bake operation. */
+  rigRender?: { clipId: string; dir: Dir; animId: string };
+  /** Present when this raster layer was baked from a rig-clip effect. animId is optional for older projects. */
+  rigEffect?: { clipId: string; effectId: string; dir: Dir; animId?: string };
 }
-export interface Frame { id: string; duration: number; cels: Record<string, Uint8ClampedArray> }
+export interface Frame {
+  id: string; duration: number; cels: Record<string, Uint8ClampedArray>;
+  /** Editable effect settings keyed by effect layer id; cels contain their rendered pixels. */
+  effects?: Record<string, EffectSettings>;
+}
 export interface Anim {
   id: string; name: string; fps: number; mode: 'loop' | 'once' | 'pingpong'; dir: Dir | 'none';
   frames: Frame[]; tags: { name: string; from: number; to: number }[]; source?: string;
@@ -42,7 +52,14 @@ export interface Bone {
   id: string; name: string; parent: string | null;
   x: number; y: number; rot: number; len: number; locked: boolean; hidden: boolean;
 }
-export interface Rig { bones: Bone[]; parts: Part[] }
+export interface ImageBinding {
+  width: number; height: number; mode: 'regions' | 'rigid';
+  /** Ordered bone ids. labels contains index + 1; zero means unassigned/transparent. */
+  bones: string[]; labels: Uint8Array;
+  /** Immutable bound source copy; makes saved/mirrored rigs independent of the reference View. */
+  pixels?: Uint8ClampedArray;
+}
+export interface Rig { bones: Bone[]; parts: Part[]; imageBinding?: ImageBinding | null; source?: 'parts' | 'image' }
 export interface PoseVal { dx: number; dy: number; rot: number; sx: number; sy: number }
 export type Ease = 'step' | 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
 export interface Key { t: number; v: number; ease: Ease }
@@ -51,9 +68,14 @@ export interface MotionSettings {
   strength: number; bob: number; swing: number; secondary: number; overshoot: number;
   anticipation: number; keyStep: number; ease: Ease;
 }
+export interface ClipEffect {
+  id: string; enabled: boolean; settings: EffectSettings;
+}
 export interface RigClip {
   id: string; name: string; template: string; fps: number; length: number; loop: boolean;
   tracks: Record<Dir, Tracks>; settings: MotionSettings;
+  /** Procedural effects evaluated on the same timeline as the rig, in stack order. */
+  effects?: ClipEffect[];
 }
 export interface ExportSettings {
   layout: 'horizontal' | 'vertical' | 'grid'; columns: number; padding: number; spacing: number;
@@ -61,10 +83,17 @@ export interface ExportSettings {
 }
 export interface Ref3D { depthHead: number; depthTorso: number; depthLegs: number; round: boolean }
 export interface AssistSettings { provider: 'none' | 'ollama' | 'http'; endpoint: string; model: string }
+export type EffectKind = 'glow' | 'sparkles' | 'smoke' | 'flash' | 'speedLines' | 'magic';
+export interface EffectSettings {
+  id: string; name: string; kind: EffectKind; color: string; secondary: string;
+  intensity: number; speed: number; density: number; size: number; seed: number;
+}
 export interface Project {
   version: number; name: string; w: number; h: number; created: number;
   palette: Palette; layers: Layer[]; anims: Anim[];
   character: { name: string; views: Record<Dir, View>; rigs: Record<Dir, Rig> };
   rigClips: RigClip[]; export: ExportSettings; ref3d: Ref3D; assist: AssistSettings;
+  /** User-created presets; built-in effects live in core/effects.ts. */
+  effectPresets: EffectSettings[];
 }
 export const PROJECT_VERSION = 1;

@@ -1,7 +1,8 @@
 // Keyframes, interpolation, playback timing, procedural motion templates and baking.
-import { DIRS, uid, type Anim, type Dir, type Ease, type Key, type MotionSettings, type PoseVal, type Project, type Rig, type RigClip, type Tracks } from './types';
+import { DIRS, uid, type Anim, type ClipEffect, type Dir, type Ease, type Img, type Key, type Layer, type MotionSettings, type PoseVal, type Project, type Rig, type RigClip, type Tracks } from './types';
 import { D2R, newPose, renderRig } from './rig';
 import { makeFrame } from './store';
+import { applyEffect, compositeEffectStack, createEffectLayer } from './effects';
 
 export const EASES: Ease[] = ['step', 'linear', 'easeIn', 'easeOut', 'easeInOut'];
 export const CHANNELS = ['dx', 'dy', 'rot', 'sx', 'sy'] as const;
@@ -154,20 +155,51 @@ export function generateTracks(tplName: string, rig: Rig, dir: Dir, s: MotionSet
 export function newRigClip(tplName: string, rigs: Record<Dir, Rig>, name?: string, s: MotionSettings = defaultSettings()): RigClip {
   const tpl = TEMPLATES[tplName] ?? TEMPLATES.Custom; const tracks = {} as Record<Dir, Tracks>;
   for (const d of DIRS) tracks[d] = generateTracks(tplName, rigs[d], d, s, tpl.length);
-  return { id: uid(), name: name ?? tpl.name, template: tplName, fps: tplName === 'Run' ? 12 : 10, length: tpl.length, loop: tpl.loop, tracks, settings: s };
+  return { id: uid(), name: name ?? tpl.name, template: tplName, fps: tplName === 'Run' ? 12 : 10, length: tpl.length, loop: tpl.loop, tracks, settings: s, effects: [] };
 }
 
-// ---------- baking: rig clip -> raster frames ----------
-/** Renders each clip frame into real pixels and adds them as a new pixel animation (editable per frame). */
+// ---------- shared clip rendering + baking ----------
+export interface ClipFrameOptions {
+  w: number; h: number;
+  /** Project-canvas placement. Defaults to the direction's View offset; pass 0 for source-space illustrations. */
+  ox?: number; oy?: number; snapDeg?: number;
+  /** Optional live-draft override. Pass [] to render only the rig. */
+  effects?: readonly ClipEffect[];
+}
+/** The single rig/effect frame path used by live previews, direction strips, Bake, and parity tests. */
+export function renderClipFrame(p: Project, clip: RigClip, dir: Dir, t: number, o: ClipFrameOptions): Img {
+  const rig = p.character.rigs[dir], view = p.character.views[dir];
+  const { pose, opacity } = evalPose(rig, clip.tracks[dir] ?? {}, t, clip.loop, clip.length);
+  const base = renderRig(rig, pose, o.w, o.h, { ox: o.ox ?? view.ox, oy: o.oy ?? view.oy, snap: o.snapDeg ?? 0, opacity, image: view.img });
+  return compositeEffectStack({ w: o.w, h: o.h, data: base }, o.effects ?? clip.effects, t / Math.max(1, clip.fps));
+}
+
+/**
+ * Renders a clip into a new, independent raster animation and layer stack.
+ * Repeated Bakes never reuse or reorder earlier layers: previous exports and manual cel/layer edits stay untouched.
+ */
 export function bakeClip(p: Project, clip: RigClip, dir: Dir, snapDeg = 0): Anim {
-  let layer = p.layers.find((l) => l.name === 'Rig Render');
-  if (!layer) { layer = { id: uid(), name: 'Rig Render', visible: true, locked: false, alphaLock: false, opacity: 1, kind: 'normal', parent: null }; p.layers.push(layer); for (const a of p.anims) for (const f of a.frames) f.cels[layer.id] = new Uint8ClampedArray(p.w * p.h * 4); }
-  const rig = p.character.rigs[dir]; const view = p.character.views[dir]; const frames = [];
+  const animId = uid();
+  const layer: Layer = { id: uid(), name: `Rig Render · ${clip.name} · ${dir}`, visible: true, locked: false, alphaLock: false, opacity: 1, kind: 'normal', parent: null, rigRender: { clipId: clip.id, dir, animId } };
+  p.layers.push(layer);
+  for (const a of p.anims) for (const f of a.frames) f.cels[layer.id] = new Uint8ClampedArray(p.w * p.h * 4);
+  // Append a fresh base/effect stack in clip order before making frames so every cel exists.
+  const effectLayers = (clip.effects ?? []).filter((e) => e.enabled !== false).map((item) => {
+    const effectLayer = createEffectLayer(p, item.settings);
+    effectLayer.name = `${item.settings.name} · ${dir}`;
+    effectLayer.rigEffect = { clipId: clip.id, effectId: item.id, dir, animId };
+    return { item, layer: effectLayer };
+  });
+  const frames = [];
   for (let t = 0; t < clip.length; t++) {
-    const { pose, opacity } = evalPose(rig, clip.tracks[dir] ?? {}, t, clip.loop, clip.length);
-    const f = makeFrame(p, Math.round(1000 / clip.fps)); f.cels[layer.id] = renderRig(rig, pose, p.w, p.h, { ox: view.ox, oy: view.oy, snap: snapDeg, opacity }); frames.push(f);
+    const f = makeFrame(p, Math.round(1000 / clip.fps));
+    f.cels[layer.id] = renderClipFrame(p, clip, dir, t, { w: p.w, h: p.h, snapDeg, effects: [] }).data;
+    frames.push(f);
   }
-  return { id: uid(), name: `${clip.name}_${dir}`, fps: clip.fps, mode: clip.loop ? 'loop' : 'once', dir, frames, tags: [], source: clip.id };
+  const anim: Anim = { id: animId, name: `${clip.name}_${dir}`, fps: clip.fps, mode: clip.loop ? 'loop' : 'once', dir, frames, tags: [], source: clip.id };
+  // The fresh global order matches the clip stack, so cached editable cels composite exactly like the live renderer.
+  for (const { item, layer: effectLayer } of effectLayers) applyEffect(p, anim, effectLayer, item.settings, frames.map((_, i) => i));
+  return anim;
 }
 
 // ---------- playback timing ----------
