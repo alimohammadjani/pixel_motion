@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { store, useProject } from '../core/store';
 import { DIRS, uid, type Dir, type Ease, type MotionSettings, type PoseVal, type RigClip } from '../core/types';
 import { CHANNELS, EASES, TEMPLATES, TEMPLATE_NAMES, bakeClip, defaultSettings, evalPose, generateTracks, hasKeyAt, newRigClip, removeKey, renderClipFrame, sampleTrack, setKey, trackKey, type Channel, CHANNEL_DEFAULT } from '../core/anim';
-import { remapTracks, snapPose, D2R, solveIK2 } from '../core/rig';
+import { remapTracks, snapPose, D2R, depthOfScale, depthScale, solveIK2 } from '../core/rig';
 import { buildBridge, guideSkeleton, solveTracks } from '../core/rig3d';
 import { suggestMotionSettings, CAPABILITIES } from '../core/assist';
 import { BUILTIN_EFFECTS, createClipEffect } from '../core/effects';
@@ -43,7 +43,7 @@ function MiniRig({ d, t, z, w, h, snap, clip }: { d: Dir; t: number; z: number; 
 export default function AnimationStudio() {
   const p = useProject(); const s = useUI(); const dir = s.dir; const rig = p.character.rigs[dir]; const view = p.character.views[dir];
   const clip = p.rigClips.find((c) => c.id === s.clipId) ?? p.rigClips[0] ?? null; const t = clip ? Math.min(s.clipT, clip.length - 1) : 0;
-  const [tpl, setTpl] = useState('Walk'); const [snap, setSnap] = useState(0); const [bend, setBend] = useState<1 | -1>(1); const [tool, setTool] = useState<'select' | 'ik'>('select'); const [ch, setCh] = useState<Channel>('rot'); const [mirrorCopy, setMirrorCopy] = useState(false); const [fromDir, setFromDir] = useState<Dir>('left'); const [bakeAll, setBakeAll] = useState(false); const [prompt, setPrompt] = useState('A heavy, tired walk with lots of hair sway'); const [busy, setBusy] = useState(false); const [ghost, setGhost] = useState(false);
+  const [tpl, setTpl] = useState('Walk'); const [snap, setSnap] = useState(0); const [bend, setBend] = useState<1 | -1>(1); const [tool, setTool] = useState<'select' | 'ik' | 'depth'>('select'); const [ch, setCh] = useState<Channel>('rot'); const [mirrorCopy, setMirrorCopy] = useState(false); const [fromDir, setFromDir] = useState<Dir>('left'); const [bakeAll, setBakeAll] = useState(false); const [prompt, setPrompt] = useState('A heavy, tired walk with lots of hair sway'); const [busy, setBusy] = useState(false); const [ghost, setGhost] = useState(false);
   const [effectPreset, setEffectPreset] = useState(BUILTIN_EFFECTS[0].id);
   const [bridgeFrom, setBridgeFrom] = useState<Dir>('left'); const [showGuide, setShowGuide] = useState(true); const [limbLift, setLimbLift] = useState(1.5);
   const bridge = buildBridge(p);
@@ -134,6 +134,7 @@ export default function AnimationStudio() {
           <DirTabs dir={dir} onChange={(d) => ui.set({ dir: d, selBone: null })} />
           <span className="w-px h-5 bg-white/10" />
           <Btn small icon="move" active={tool === 'select'} onClick={() => setTool('select')} title="Drag a bone tip to rotate (autokey). Shift+drag = translate.">Pose</Btn><Btn small icon="ik" active={tool === 'ik'} onClick={() => setTool('ik')} title="IK: drag lower arm/leg tip; keys are written for the chain">IK</Btn>
+          <Btn small icon="cube" active={tool === 'depth'} onClick={() => setTool('depth')} title="Step depth: drag up on a limb to push it towards the camera (shorter + higher, how a leg stepping forward reads from the front), drag down to come back. Keys are written automatically.">Step</Btn>
           {tool === 'ik' && <Btn small onClick={() => setBend(bend === 1 ? -1 : 1)}>Bend {bend === 1 ? '↻' : '↺'}</Btn>}
           <Check checked={ghost} onChange={setGhost} label="Source ghost" /><span className="ml-auto text-zinc-500">Rotation snap <Select w="w-20" value={String(snap)} onChange={(v) => setSnap(+v)} options={[['0', 'Free'], ['15', '15°'], ['22.5', '22.5°'], ['45', '45°']]} /></span>
         </div>
@@ -178,7 +179,8 @@ export default function AnimationStudio() {
                   {keys.map((k) => <circle key={k.t} cx={cx(k.t)} cy={cy(k.v)} r={4} fill="#fbbf24" stroke="#fff" strokeWidth={0.8} className="cursor-ns-resize" onPointerDown={(e) => dragKey(e, k.t)}><title>{`frame ${k.t + 1}: ${ch === 'rot' ? (k.v * RAD).toFixed(1) + '°' : k.v.toFixed(2)} · ${k.ease}`}</title></circle>)}
                 </svg>
                 <div className="text-zinc-500 mt-1">Drag yellow points vertically to change values. {keys.length ? `${keys.length} keys.` : 'No keys on this channel yet.'}</div>
-                {bonePose && <div className="text-zinc-500">Now: rot {(bonePose.rot * RAD).toFixed(1)}° · move {bonePose.dx.toFixed(1)}, {bonePose.dy.toFixed(1)}</div>}
+                {bonePose && <div className="text-zinc-500">Now: rot {(bonePose.rot * RAD).toFixed(1)}° · move {bonePose.dx.toFixed(1)}, {bonePose.dy.toFixed(1)} · step depth {depthOfScale(bone.len, bonePose.sx).toFixed(1)}px ({Math.round(bonePose.sx * 100)}% long)</div>}
+                {bone && bonePose && <Row label="Step depth"><Slider min={0} max={Math.max(2, Math.round(Math.abs(bone.len)))} step={0.5} value={Math.round(depthOfScale(bone.len, bonePose.sx) * 10) / 10} onChange={(v) => modify('Step depth', () => { keyBone(tracks, bone.id, { ...bonePose, sx: depthScale(bone.len, v) }, t, clip.settings.ease); emit('pose:key'); })} /><span className="w-10 text-right tabular-nums text-zinc-400">{Math.round(bonePose.sx * 100)}%</span></Row>}
               </> : <div className="text-zinc-500 p-2">Select a bone (click its name or drag it on the canvas) to see its curves.</div>}
             </div>
           </div>

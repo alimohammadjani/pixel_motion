@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { store, useProject } from '../core/store';
 import { DIRS, type Bone, type Dir, type PoseVal } from '../core/types';
-import { D2R, addBoneWorld, autoRig, deleteBone, mirrorRig, newPose, reparent, swapLR, descendants } from '../core/rig';
+import { D2R, addBoneWorld, autoRig, deleteBone, depthOfScale, depthScale, mirrorRig, newPose, reparent, swapLR, descendants } from '../core/rig';
 import { autoImageRig, autoRigidImageRig, bindImageToRig, boundPixelCount } from '../core/imageRig';
 import { confirmDo } from '../app/actions';
 import { emit, toast, ui, useUI } from '../app/ui';
 import RigStage from '../ui/RigStage';
-import { Btn, Check, Empty, Icon, Num, Row, Section, Select, TextIn } from '../ui/kit';
+import { Btn, Check, Empty, Icon, Num, Row, Section, Select, Slider, TextIn } from '../ui/kit';
 
 export function DirTabs({ dir, onChange }: { dir: Dir; onChange: (d: Dir) => void }) {
   const p = useProject();
@@ -20,7 +20,7 @@ export function mirrorPoseOf(rig: { bones: Bone[] }, pose: Record<string, PoseVa
 }
 export default function Rigging() {
   const p = useProject(); const s = useUI(); const dir = s.dir; const view = p.character.views[dir]; const rig = p.character.rigs[dir];
-  const [mode, setMode] = useState<'edit' | 'pose'>('edit'); const [tool, setTool] = useState<'select' | 'create' | 'ik'>('select'); const [ghost, setGhost] = useState(true); const [snap, setSnap] = useState(0); const [bend, setBend] = useState<1 | -1>(1);
+  const [mode, setMode] = useState<'edit' | 'pose'>('edit'); const [tool, setTool] = useState<'select' | 'create' | 'ik' | 'depth'>('select'); const [ghost, setGhost] = useState(true); const [snap, setSnap] = useState(0); const [bend, setBend] = useState<1 | -1>(1);
   const [bindMode, setBindMode] = useState<'regions' | 'rigid'>('regions');
   const bone = rig.bones.find((b) => b.id === s.selBone) ?? null; const pose = s.tempPose;
   const imageMode = rig.source === 'image' || (!rig.source && !!rig.imageBinding && !rig.parts.length);
@@ -94,6 +94,7 @@ export default function Rigging() {
           <Btn small icon="move" active={tool === 'select'} onClick={() => setTool('select')} title="Select bones. Edit mode: drag joint (move) / tip (rotate+length). Pose mode: drag tip rotates, Shift = translate">Select</Btn>
           <Btn small icon="bone" active={tool === 'create'} disabled={mode !== 'edit'} onClick={() => setTool('create')} title="Drag on canvas to create a bone. Start at another bone's tip to connect it as a child">Create bone</Btn>
           <Btn small icon="ik" active={tool === 'ik'} disabled={mode !== 'pose'} onClick={() => setTool('ik')} title="Inverse kinematics: drag the tip of a lower arm/leg bone and its parent follows">IK</Btn>
+          <Btn small icon="cube" active={tool === 'depth'} disabled={mode !== 'pose'} onClick={() => setTool('depth')} title="Step depth: drag up on a limb to push it towards the camera (it gets shorter and rises, like a leg stepping at the viewer), drag down to bring it back. Works in all four views and is keyable in Animation Studio.">Step</Btn>
           {tool === 'ik' && <Btn small onClick={() => setBend(bend === 1 ? -1 : 1)} title="Flip the elbow/knee bend direction">Bend {bend === 1 ? '↻' : '↺'}</Btn>}
           <Check checked={ghost} onChange={setGhost} label="Source ghost" />
           <span className="ml-auto text-zinc-500 flex items-center gap-1">Rotation snap <Select w="w-20" value={String(snap)} onChange={(v) => setSnap(+v)} options={[['0', 'Free'], ['15', '15°'], ['22.5', '22.5°'], ['45', '45°']]} /></span>
@@ -125,6 +126,8 @@ export default function Rigging() {
           <Section title="Pose (preview only – key it in Animation Studio)">
             <Row label="Rotate°"><Num w="w-16" value={Math.round(pv.rot * RAD * 10) / 10} onChange={(v) => setP(bone.id, { rot: v * D2R })} /></Row>
             <Row label="Move x,y"><Num w="w-14" step={0.5} value={pv.dx} onChange={(v) => setP(bone.id, { dx: v })} /><Num w="w-14" step={0.5} value={pv.dy} onChange={(v) => setP(bone.id, { dy: v })} /></Row>
+            <Row label="Step depth"><Slider min={0} max={Math.max(2, Math.round(Math.abs(bone.len)))} step={0.5} value={Math.round(depthOfScale(bone.len, pv.sx) * 10) / 10} onChange={(v) => setP(bone.id, { sx: depthScale(bone.len, v) })} /><span className="w-10 text-right tabular-nums text-zinc-400">{Math.round(pv.sx * 100)}%</span></Row>
+            <div className="text-[11px] text-zinc-500">Step depth = how much of this bone points at the camera. {Math.round(pv.sx * 100)}% long means a limb stepping towards the viewer; 100% lies flat in the picture. Front/back views cannot show a forward/back swing any other way.</div>
             <Row label="Scale x,y"><Num w="w-14" step={0.05} min={0.1} value={pv.sx} onChange={(v) => setP(bone.id, { sx: v })} /><Num w="w-14" step={0.05} min={0.1} value={pv.sy} onChange={(v) => setP(bone.id, { sy: v })} /></Row>
             <div className="text-[11px] text-zinc-500">Scaling stretches pixels; rigid cutout is recommended for pixel art.</div>
           </Section>

@@ -28,6 +28,28 @@ export function worldMats(bones: Bone[], pose?: Record<string, PoseVal>): Record
 }
 export const boneTip = (W: M, b: Bone) => apM(W, b.len, 0);
 export const boneJoint = (W: M) => apM(W, 0, 0);
+/** Deepest allowed step, as a share of the bone's length (the bone may never collapse completely). */
+export const MAX_DEPTH_SHARE = 0.985;
+/**
+ * Orthographic foreshortening: a bone of length `len` that spends `depth` px of its 3D length towards
+ * the camera projects `sqrt(len² - depth²)` long, so its squash factor is `sqrt(1 - (depth/len)²)`.
+ * Scaling a bone squashes it and pulls its children in, which is what makes a limb stepping towards
+ * the viewer look shorter and higher — the same motion in the side views stays a plain rotation.
+ */
+export function depthScale(len: number, depth: number): number {
+  const L = Math.max(1e-6, Math.abs(len)); const d = Math.min(Math.abs(depth), L * MAX_DEPTH_SHARE);
+  return Math.max(Math.sqrt(1 - MAX_DEPTH_SHARE * MAX_DEPTH_SHARE), Math.sqrt(Math.max(0, 1 - (d / L) * (d / L))));
+}
+/** Inverse of depthScale: how many px of a bone's length a given squash factor hides in depth. */
+export function depthOfScale(len: number, k: number): number {
+  const L = Math.abs(len); const c = Math.min(1, Math.max(0, Number.isFinite(k) ? k : 1));
+  return L * Math.sqrt(Math.max(0, 1 - c * c));
+}
+/** 0 = limb lies in the picture plane, 1 = limb points straight at the camera. */
+export const depthShare = (len: number, depth: number) => {
+  const L = Math.max(1e-6, Math.abs(len));
+  return Math.min(MAX_DEPTH_SHARE, Math.abs(depth) / L);
+};
 export function snapPose(pose: Record<string, PoseVal>, stepDeg: number): Record<string, PoseVal> {
   if (!stepDeg) return pose; const s = stepDeg * D2R; const o: Record<string, PoseVal> = {};
   for (const k in pose) o[k] = { ...pose[k], rot: Math.round(pose[k].rot / s) * s }; return o;
