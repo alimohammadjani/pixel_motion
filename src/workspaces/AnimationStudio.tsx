@@ -3,6 +3,7 @@ import { store, useProject } from '../core/store';
 import { DIRS, uid, type Dir, type Ease, type MotionSettings, type PoseVal, type RigClip } from '../core/types';
 import { CHANNELS, EASES, TEMPLATES, TEMPLATE_NAMES, bakeClip, defaultSettings, evalPose, generateTracks, hasKeyAt, newRigClip, removeKey, renderClipFrame, sampleTrack, setKey, trackKey, type Channel, CHANNEL_DEFAULT } from '../core/anim';
 import { remapTracks, snapPose, D2R, solveIK2 } from '../core/rig';
+import { buildBridge, guideSkeleton, solveTracks } from '../core/rig3d';
 import { suggestMotionSettings, CAPABILITIES } from '../core/assist';
 import { BUILTIN_EFFECTS, createClipEffect } from '../core/effects';
 import { confirmDo } from '../app/actions';
@@ -44,6 +45,8 @@ export default function AnimationStudio() {
   const clip = p.rigClips.find((c) => c.id === s.clipId) ?? p.rigClips[0] ?? null; const t = clip ? Math.min(s.clipT, clip.length - 1) : 0;
   const [tpl, setTpl] = useState('Walk'); const [snap, setSnap] = useState(0); const [bend, setBend] = useState<1 | -1>(1); const [tool, setTool] = useState<'select' | 'ik'>('select'); const [ch, setCh] = useState<Channel>('rot'); const [mirrorCopy, setMirrorCopy] = useState(false); const [fromDir, setFromDir] = useState<Dir>('left'); const [bakeAll, setBakeAll] = useState(false); const [prompt, setPrompt] = useState('A heavy, tired walk with lots of hair sway'); const [busy, setBusy] = useState(false); const [ghost, setGhost] = useState(false);
   const [effectPreset, setEffectPreset] = useState(BUILTIN_EFFECTS[0].id);
+  const [bridgeFrom, setBridgeFrom] = useState<Dir>('left'); const [showGuide, setShowGuide] = useState(true); const [limbLift, setLimbLift] = useState(1.5);
+  const bridge = buildBridge(p);
   const tracks = clip?.tracks[dir] ?? {}; const bone = rig.bones.find((b) => b.id === s.selBone) ?? null;
   useEffect(() => { if (!s.clipPlaying || !clip) return; const t0 = performance.now(), start = s.clipT; let raf = 0, last = -1; const tick = (now: number) => { let f = start + ((now - t0) * clip.fps) / 1000; if (clip.loop) f %= clip.length; else if (f >= clip.length - 1) { ui.set({ clipT: clip.length - 1, clipPlaying: false }); return; } const i = Math.floor(f); if (i !== last) { last = i; ui.set({ clipT: i }); } raf = requestAnimationFrame(tick); }; raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf); }, [s.clipPlaying, clip?.id]);
   if (!clip) return (
@@ -51,6 +54,17 @@ export default function AnimationStudio() {
       <div className="flex gap-2 items-center"><Select value={tpl} onChange={setTpl} options={TEMPLATE_NAMES} w="w-36" /><Btn icon="plus" onClick={() => { if (!DIRS.some((d) => p.character.rigs[d].bones.length)) return toast('Build a rig first (Character Setup → Rigging), or open a sample project.', 'error'); store.commit('New clip'); const c = newRigClip(tpl, p.character.rigs); p.rigClips.push(c); store.touch(); ui.set({ clipId: c.id, clipT: 0 }); emit('clip:create'); }}>Create clip</Btn></div></Empty></div>
   );
   const evalNow = evalPose(rig, tracks, t, clip.loop, clip.length);
+  const bridgePose = evalPose(p.character.rigs[bridgeFrom], clip.tracks[bridgeFrom] ?? {}, t, clip.loop, clip.length).pose;
+  const guide = showGuide && bridge.order.length ? (ctx: CanvasRenderingContext2D) => {
+    const segs = guideSkeleton(p, bridge, bridgeFrom, bridgePose, dir);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.setLineDash([2, 2]); ctx.lineWidth = 1.2;
+    for (const s of segs) {
+      ctx.strokeStyle = s.matched ? 'rgba(34,211,238,0.75)' : 'rgba(244,114,182,0.8)';
+      ctx.beginPath(); ctx.moveTo(s.a[0], s.a[1]); ctx.lineTo(s.b[0], s.b[1]); ctx.stroke();
+    }
+    ctx.setLineDash([]); ctx.fillStyle = 'rgba(34,211,238,0.95)';
+    for (const s of segs) { ctx.beginPath(); ctx.arc(s.a[0], s.a[1], 0.75, 0, 7); ctx.fill(); }
+  } : null;
   const stageW = p.w, stageH = p.h;
   const stagePose = snap ? snapPose(evalNow.pose, snap) : evalNow.pose;
   const modify = (label: string, fn: () => void) => { store.commit(label); fn(); store.touch(); };
@@ -68,6 +82,14 @@ export default function AnimationStudio() {
   const setSet = (patch: Partial<MotionSettings>) => modify('Motion settings', () => { clip.settings = { ...clip.settings, ...patch }; });
   const regen = (all: boolean) => { if (!confirmDo(`Regenerate keyframes from the "${clip.template}" template${all ? ' for ALL directions' : ` for ${dir}`}? Existing keys will be replaced.`)) return; modify('Regenerate', () => { for (const d of all ? DIRS : [dir]) clip.tracks[d] = generateTracks(clip.template, p.character.rigs[d], d, clip.settings, clip.length); emit('clip:regen'); }); };
   const copyTracks = () => { const src = p.character.rigs[fromDir]; if (fromDir === dir) return toast('Pick a different source direction.', 'error'); modify('Copy animation', () => { clip.tracks[dir] = remapTracks(src, rig, clip.tracks[fromDir] ?? {}, mirrorCopy); emit('dir:copy'); }); toast(`Copied ${fromDir} → ${dir}${mirrorCopy ? ' (mirrored)' : ''}. You can still correct ${dir} independently.`, 'ok'); };
+  const solveInto = (targets: Dir[]) => {
+    if (!bridge.ok) { toast(bridge.warnings[0] ?? 'The 3D bridge needs one facing rig and one side rig.', 'error'); return; }
+    const dirs = targets.filter((d) => d !== bridgeFrom && p.character.rigs[d].bones.length > 0);
+    if (!dirs.length) return toast('Pick a source direction that differs from the target, or rig the target direction first.', 'error');
+    if (!confirmDo(`Solve ${dirs.join(', ')} from ${bridgeFrom} in 3D? Their keys are replaced; other directions keep their animation.`)) return;
+    modify('3D solve', () => { for (const d of dirs) clip.tracks[d] = solveTracks(p, bridge, clip, bridgeFrom, d, { maxShift: limbLift }); emit('bridge:solve'); });
+    toast(`Solved ${dirs.join(', ')} from ${bridgeFrom}. The projection cannot foreshorten rigid parts: check each direction and fix what needs a redraw.`, 'ok');
+  };
   const bake = () => {
     const renderable = (d: Dir) => { const r = p.character.rigs[d], imageMode = r.source === 'image' || (!r.source && !!r.imageBinding && !r.parts.length); return !!r.bones.length && (imageMode ? !!r.imageBinding && (!!r.imageBinding.pixels || !!p.character.views[d].img) : r.parts.length > 0); };
     const dirs = bakeAll ? DIRS.filter(renderable) : [dir]; if (!dirs.length || !renderable(dir) && !bakeAll) return toast('Nothing to bake: create a part-based or image-bound rig with a source image first.', 'error');
@@ -117,7 +139,7 @@ export default function AnimationStudio() {
         </div>
         {!rig.bones.length ? <Empty icon="bone" title={`No rig for ${dir}`} text="Create bones in the Rigging workspace, mirror a rig, or copy the animation from a direction that has one." /> :
           <RigStage rig={rig} w={stageW} h={stageH} ox={view.ox} oy={view.oy} renderFrame={() => renderClipFrame(p, clip, dir, t, { w: stageW, h: stageH, snapDeg: snap })} pose={stagePose} opacity={evalNow.opacity} mode="pose" tool={tool} selBone={s.selBone} onSelect={(id) => ui.set({ selBone: id })} snap={snap} bend={bend} ghost={view.img} showGhost={ghost} fitKey={`anim${dir}${stageW}x${stageH}:${view.ox},${view.oy}`}
-            onBegin={(l) => store.commit(l)} onRestChange={() => {}} onCreate={() => {}} extraDeps={[t, clip.id, clip.effects]}
+            onBegin={(l) => store.commit(l)} onRestChange={() => {}} onCreate={() => {}} guide={guide} extraDeps={[t, clip.id, clip.effects, guide, bridgeFrom, showGuide, limbLift]}
             onPose={(np, changed) => { const cp = snap ? snapPose(np, snap) : np; for (const id of changed) keyBone(tracks, id, cp[id] ?? np[id], t, clip.settings.ease); store.soft(); emit('pose:key'); }} />}
         <DirPreview clip={clip} t={t} snap={snap} onPick={(d) => ui.set({ dir: d, selBone: null })} />
         <div className="shrink-0 border-t border-white/10 bg-[#17181c]" style={{ height: 270 }}>
@@ -183,6 +205,19 @@ export default function AnimationStudio() {
           <div className="flex gap-1"><Btn small icon="plus" onClick={addClipEffect}>Add to clip</Btn><Btn small icon="wand" onClick={openClipEffects}>Edit / preview in Effects</Btn></div>
           <div className="space-y-1">{(clip.effects ?? []).map((e) => <div key={e.id} className={`flex items-center gap-1 text-[11px] ${e.enabled ? 'text-zinc-300' : 'text-zinc-600'}`}><Icon n="wand" s={12} /><span className="flex-1 truncate">{e.settings.name}</span><Btn small icon={e.enabled ? 'eye' : 'eyeoff'} title={e.enabled ? 'Disable effect' : 'Enable effect'} onClick={() => modify('Toggle clip effect', () => { e.enabled = !e.enabled; })} /><Btn small danger icon="trash" title="Remove from clip" onClick={() => modify('Remove clip effect', () => { clip.effects = (clip.effects ?? []).filter((x) => x.id !== e.id); })} /></div>)}</div>
           {!!clip.effects?.length && <div className="text-[11px] text-zinc-500">FX rows below are full-clip tracks. Speed and seed animate inside each frame; Bake writes editable effect cels.</div>}
+        </Section>
+        <Section title="3D bridge (four directions)">
+          {bridge.ok ? <div className="text-[11px] text-zinc-500">
+            {bridge.bones.length} bones learned from <b className="text-zinc-300">{bridge.refDir}</b> (width/height) and <b className="text-zinc-300">{bridge.depthDir}</b> (depth). Animate one direction, then project it into the others.
+          </div> : <div className="text-[11px] text-amber-300/90 space-y-1">{bridge.warnings.map((w) => <p key={w}>• {w}</p>)}</div>}
+          <Row label="Use pose of"><Select value={bridgeFrom} onChange={(v) => setBridgeFrom(v as Dir)} options={DIRS.filter((d) => p.character.rigs[d].bones.length)} /></Row>
+          <Check checked={showGuide} onChange={setShowGuide} label="Show 3D skeleton guide" title="Dashed cyan = the 3D pose projected into this direction. Pink = a bone this direction does not have." />
+          <Row label="Limb lift"><Slider min={0} max={3} step={0.5} value={limbLift} onChange={setLimbLift} /><span className="w-8 text-right tabular-nums">{limbLift}</span></Row>
+          <div className="flex flex-wrap gap-1">
+            <Btn small icon="cube" disabled={!bridge.ok} onClick={() => solveInto(DIRS.filter((d) => d !== bridgeFrom))}>Solve all directions</Btn>
+            <Btn small icon="cube" disabled={!bridge.ok || dir === bridgeFrom} onClick={() => solveInto([dir])}>Solve → {dir}</Btn>
+          </div>
+          <div className="text-[11px] text-zinc-500">Rotations are the true 3D projection, so a limb swinging towards the camera stays put (it cannot foreshorten with rigid parts); “Limb lift” adds the small translations that read as foreshortening in facing views. Set it to 0 for rotation only. Keys stay editable afterwards.</div>
         </Section>
         <Section title="Render to raster frames">
           <div className="text-[11px] text-zinc-500">Bakes the rig and all enabled clip effects into real pixel frames that you can refine in Pixel Editor. Rotation snap above is applied. Each Bake creates an independent layer stack, preserving earlier Bakes and manual edits.</div>

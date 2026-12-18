@@ -1,6 +1,6 @@
 // Keyframes, interpolation, playback timing, procedural motion templates and baking.
 import { DIRS, uid, type Anim, type ClipEffect, type Dir, type Ease, type Img, type Key, type Layer, type MotionSettings, type PoseVal, type Project, type Rig, type RigClip, type Tracks } from './types';
-import { D2R, newPose, renderRig } from './rig';
+import { D2R, IDM, invM, newPose, renderRig, worldMats } from './rig';
 import { makeFrame } from './store';
 import { applyEffect, compositeEffectStack, createEffectLayer } from './effects';
 
@@ -54,7 +54,9 @@ export function roleOf(name: string): string | null {
 
 // ---------- procedural templates ----------
 export const defaultSettings = (): MotionSettings => ({ strength: 1, bob: 1, swing: 1, secondary: 1, overshoot: 0.3, anticipation: 0.6, keyStep: 1, ease: 'easeInOut' });
-type Pt = [number, number]; type RP = Record<string, { dx: number; dy: number; rot: number }>;
+type Pt = [number, number];
+/** Per-role pose offsets. wy is a world-vertical lift in pixels, converted to the bone's local frame. */
+type RP = Record<string, { dx: number; dy: number; rot: number; wy?: number }>;
 const sm = (u: number) => u * u * (3 - 2 * u);
 export function curve(u: number, pts: Pt[]): number {
   if (u <= pts[0][0]) return pts[0][1];
@@ -69,7 +71,7 @@ function dirK(dir: Dir): Dk {
   const side = dir === 'left' || dir === 'right'; const f = dir === 'left' ? 1 : dir === 'right' ? -1 : 0;
   return { side, f, sg: (r) => { const sd = r.endsWith('L') ? 'L' : r.endsWith('R') ? 'R' : ''; if (side) return f; return sd ? outSign(dir, sd) : 0; } };
 }
-const add = (o: RP, r: string, v: Partial<{ dx: number; dy: number; rot: number }>) => { const c = (o[r] ??= { dx: 0, dy: 0, rot: 0 }); c.dx += v.dx ?? 0; c.dy += v.dy ?? 0; c.rot += v.rot ?? 0; };
+const add = (o: RP, r: string, v: Partial<{ dx: number; dy: number; rot: number; wy: number }>) => { const c = (o[r] ??= { dx: 0, dy: 0, rot: 0 }); c.dx += v.dx ?? 0; c.dy += v.dy ?? 0; c.rot += v.rot ?? 0; c.wy = (c.wy ?? 0) + (v.wy ?? 0); };
 function gait(u: number, s: MotionSettings, k: Dk, m: { swing: number; bob: number; lean: number; elbow: number }): RP {
   const o: RP = {}; const ph = 2 * Math.PI * u, sn = Math.sin(ph), cs = Math.cos(ph); const S = s.swing * s.strength * m.swing, B = s.bob * s.strength * m.bob, f = k.f;
   add(o, 'root', { dy: -Math.abs(sn) * B }); add(o, 'head', { dy: Math.abs(Math.sin(ph - 0.5)) * 0.4 * B });
@@ -80,9 +82,13 @@ function gait(u: number, s: MotionSettings, k: Dk, m: { swing: number; bob: numb
     add(o, 'lArmL', { rot: f * (m.elbow + 14 * Math.max(0, -sn)) * S }); add(o, 'lArmR', { rot: f * (m.elbow + 14 * Math.max(0, sn)) * S });
     add(o, 'torso', { rot: f * m.lean });
   } else {
-    add(o, 'thighL', { dy: -1.2 * S * Math.max(0, sn) }); add(o, 'thighR', { dy: -1.2 * S * Math.max(0, -sn) });
-    add(o, 'uArmL', { rot: k.sg('uArmL') * -2 * S * sn }); add(o, 'uArmR', { rot: k.sg('uArmR') * 2 * S * sn });
-    add(o, 'torso', { rot: 1.5 * sn * s.strength });
+    // Facing views: the legs march (one lifts while the other plants) and the arms swing outwards.
+    // A forward/back swing is invisible from the front, so the lift is a real vertical translation.
+    const L = Math.min(2.5, S), lift = Math.max(0, sn) * 2.6 * L, liftR = Math.max(0, -sn) * 2.6 * L;
+    add(o, 'thighL', { wy: -lift, rot: k.sg('thighL') * 3 * L * sn }); add(o, 'thighR', { wy: -liftR, rot: k.sg('thighR') * -3 * L * sn });
+    add(o, 'shinL', { rot: -k.sg('shinL') * 7 * L * Math.max(0, sn) }); add(o, 'shinR', { rot: -k.sg('shinR') * 7 * L * Math.max(0, -sn) });
+    add(o, 'uArmL', { rot: k.sg('uArmL') * -7 * L * sn, wy: -Math.max(0, -sn) * 1.1 * L }); add(o, 'uArmR', { rot: k.sg('uArmR') * 7 * L * sn, wy: -Math.max(0, sn) * 1.1 * L });
+    add(o, 'torso', { rot: 2 * sn * s.strength });
   }
   add(o, 'hair', { rot: s.secondary * (k.f || 1) * 5 * Math.sin(2 * ph - 1) }); add(o, 'cape', { rot: s.secondary * (k.f || 1) * 8 * Math.sin(2 * ph - 1.4) });
   return o;
@@ -142,12 +148,21 @@ export function generateTracks(tplName: string, rig: Rig, dir: Dir, s: MotionSet
   const table = tpl.table?.(s) ?? []; const frames: number[] = []; const step = Math.max(1, Math.round(s.keyStep));
   for (let f = 0; f < length; f += step) frames.push(f); if (!tpl.loop && frames[frames.length - 1] !== length - 1) frames.push(length - 1);
   const rootDy = table.find((e) => e[0] === 'root' && e[1] === 'dy')?.[2];
+  // World-vertical lifts (`wy`) are converted into each bone's local translation, so a leg
+  // lift reads as "up" no matter how the parent bone is rotated in this rig.
+  const W0 = worldMats(rig.bones); const byId = new Map(rig.bones.map((b) => [b.id, b]));
+  const localLift = (id: string, wy: number) => {
+    if (!wy) return [0, 0] as [number, number];
+    const b = byId.get(id); const pm = b?.parent && W0[b.parent] ? W0[b.parent] : IDM; const ipm = invM(pm);
+    return [ipm[2] * wy, ipm[3] * wy] as [number, number];
+  };
   for (const f of frames) {
     const u = tpl.loop ? f / length : length > 1 ? f / (length - 1) : 0; const rp: RP = tpl.cyc ? tpl.cyc(u, s, k) : {};
     for (const [role, ch, pts] of table) add(rp, role, { [ch]: curve(u, pts) * (ch === 'dy' ? 1 : ch === 'rot' && role === 'root' ? (k.f || 1) : ch === 'rot' ? (role.match(/[LR]$/) ? k.sg(role) || 0 : (k.f || (role === 'torso' || role === 'head' ? 0.4 : 1))) : (k.f || 1)) });
     if (tpl.table && rootDy) { const lag = curve(Math.max(0, u - 0.12), rootDy) - curve(u, rootDy); add(rp, 'hair', { rot: s.secondary * 2.5 * lag * (k.f || 1) }); add(rp, 'cape', { rot: s.secondary * 4 * lag * (k.f || 1) }); }
     for (const [role, v] of Object.entries(rp)) for (const id of roleBones.get(role) ?? []) {
-      setKey(tr, trackKey(id, 'dx'), f, v.dx, s.ease); setKey(tr, trackKey(id, 'dy'), f, v.dy, s.ease); setKey(tr, trackKey(id, 'rot'), f, v.rot * D2R, s.ease);
+      const [lx, ly] = localLift(id, v.wy ?? 0);
+      setKey(tr, trackKey(id, 'dx'), f, v.dx + lx, s.ease); setKey(tr, trackKey(id, 'dy'), f, v.dy + ly, s.ease); setKey(tr, trackKey(id, 'rot'), f, v.rot * D2R, s.ease);
     }
   }
   return tr;

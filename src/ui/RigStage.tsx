@@ -12,6 +12,8 @@ interface Props {
   ox?: number; oy?: number;
   /** Optional shared clip renderer; when present it replaces the default rig render on the same canvas. */
   renderFrame?: () => Img;
+  /** Extra overlay in image coordinates (e.g. the 3D skeleton guide). */
+  guide?: ((ctx: CanvasRenderingContext2D, zoom: number) => void) | null;
 }
 type Hit = { id: string; part: 'tip' | 'joint' | 'body' } | null;
 const norm = (r: number) => Math.atan2(Math.sin(r), Math.cos(r));
@@ -87,6 +89,7 @@ export default function RigStage(props: Props) {
       if (sel) { ctx.fillStyle = '#fff'; ctx.fillText(b.name, J[0] + 1.5, J[1] - 1.5); }
     }
     for (const pt of pr.rig.parts) { const W0 = worldMats(pr.rig.bones); const M0 = pt.bone && W[pt.bone] && W0[pt.bone] ? mixM(W[pt.bone], invM(W0[pt.bone])) : IDM; const [x, y] = apM(M0, pt.pivot.x, pt.pivot.y); ctx.strokeStyle = 'rgba(255,211,77,0.8)'; ctx.beginPath(); ctx.moveTo(x - 1.2, y); ctx.lineTo(x + 1.2, y); ctx.moveTo(x, y - 1.2); ctx.lineTo(x, y + 1.2); ctx.stroke(); }
+    if (pr.guide) { ctx.save(); pr.guide(ctx, zoom); ctx.restore(); }
     const d = drag.current; if (d?.part === 'create' && d.start && d.cur) { ctx.strokeStyle = '#22d3ee'; ctx.setLineDash([2 / zoom, 2 / zoom]); ctx.beginPath(); ctx.moveTo(d.start[0], d.start[1]); ctx.lineTo(d.cur[0], d.cur[1]); ctx.stroke(); ctx.setLineDash([]); }
     ctx.restore();
   };

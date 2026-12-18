@@ -18,7 +18,7 @@ describe('Learning Center lesson data', () => {
   it('provides a complete six-lesson practical Effects course', () => {
     const effects = LESSONS.filter((l) => l.course === 9);
     expect(effects.map((l) => l.id)).toEqual(['c9-effects', 'c9-draft', 'c9-presets', 'c9-raster', 'c9-rig', 'c9-save']);
-    expect(LESSONS).toHaveLength(36);
+    expect(LESSONS).toHaveLength(37);
     for (const lesson of effects) {
       expect(lesson.events, `${lesson.id} event count`).toHaveLength(lesson.fa.steps.length);
       expect(lesson.events, `${lesson.id} English event count`).toHaveLength(lesson.en.steps.length);
@@ -27,5 +27,8 @@ describe('Learning Center lesson data', () => {
     expect(effects.find((l) => l.id === 'c9-raster')?.events).toEqual(['effect:target', 'effect:apply', 'effect:update', 'effect:clear']);
     expect(effects.find((l) => l.id === 'c9-rig')?.events).toEqual(['effect:target', 'effect:apply', 'effect:play', 'bake', 'export:png', 'export:sheet']);
     expect(CONTEXT_LESSON.effects).toBe('c9-effects');
+    const bridge = LESSONS.find((l) => l.id === 'c8-bridge')!;
+    expect(bridge.course).toBe(8); expect(bridge.go).toBe('animation');
+    expect(bridge.events).toEqual(['clip:create', 'bridge:solve', '']);
   });
 });
