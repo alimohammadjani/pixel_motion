@@ -12,7 +12,7 @@ Pixel-art character animation studio: frame-by-frame animation, 2D skeletal cuto
 npm install
 npm run dev            # development server
 npm run build          # -> dist/index.html (single offline file; open it directly or serve it)
-npx vitest run         # 29 automated tests (core engines)
+npx vitest run         # automated tests (core engines + viewport/3D regressions)
 npx playwright install chromium && node scripts/smoke.mjs   # optional end-to-end smoke test (screenshots in smoke-shots/)
 node scripts/persist-check.mjs                              # optional persistence check
 ```

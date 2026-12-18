@@ -47,26 +47,95 @@ function xf(cam: Cam, x: number, y: number, z: number): [number, number, number]
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
   const x1 = x * cy + z * sy, z1 = -x * sy + z * cy; return [x1, y * cp + z1 * sp, -y * sp + z1 * cp];
 }
+type VoxelVec = [number, number, number];
+
+/**
+ * Point-sample the voxel volume with a ray per output pixel. Unlike splatting
+ * rounded squares, DDA traversal cannot leave overlap holes or z-fighting
+ * speckles when the camera moves, and perspective hits use the same ray as the
+ * projection. The result remains deterministic, hard-edged pixel art.
+ */
 export function renderVoxels(m: VoxelModel, cam: Cam, outW: number, outH: number): RenderOut {
   const out = new Uint8ClampedArray(outW * outH * 4), depth = new Float32Array(outW * outH).fill(1e9);
-  const scale = (Math.min(outW / (Math.max(m.w, m.d) * 1.1), outH / (m.h * 1.1))) * cam.zoom; const cy0 = m.h / 2, cx0 = m.w / 2, cz0 = m.d / 2; const dist = m.h * 2.2;
+  if (outW <= 0 || outH <= 0 || !m.w || !m.h || !m.d) return { img: { w: outW, h: outH, data: out }, depth };
+  const zoom = Number.isFinite(cam.zoom) ? Math.max(0.01, cam.zoom) : 1;
+  const scale = Math.min(outW / (Math.max(m.w, m.d) * 1.1), outH / (m.h * 1.1)) * zoom;
+  const cx0 = m.w / 2, cy0 = m.h / 2, cz0 = m.d / 2;
+  const extent = Math.max(m.w, m.h, m.d, 1), dist = extent * 2.5;
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  // Inverse of xf (a rotation), used to cast view-space rays into model space.
+  const toWorld = (v: VoxelVec): VoxelVec => [
+    cy * v[0] - sp * sy * v[1] - cp * sy * v[2],
+    cp * v[1] - sp * v[2],
+    sy * v[0] + sp * cy * v[1] + cp * cy * v[2],
+  ];
   const at = (x: number, y: number, z: number) => (x < 0 || y < 0 || z < 0 || x >= m.w || y >= m.h || z >= m.d ? 0 : m.solid[(y * m.d + z) * m.w + x]);
-  const faces: [number, number, number, Dir][] = [[0, 0, -1, 'front'], [0, 0, 1, 'back'], [-1, 0, 0, 'right'], [1, 0, 0, 'left'], [0, 1, 0, 'front'], [0, -1, 0, 'front']];
-  const vx = Math.cos(cam.pitch) * Math.sin(cam.yaw), vy = Math.sin(cam.pitch), vz = -Math.cos(cam.pitch) * Math.cos(cam.yaw);
-  void vx; void vy; void vz;
-  const sz = Math.max(1, Math.ceil(scale * (cam.ortho ? 1 : 1.2)));
-  for (let y = 0; y < m.h; y++) for (let z = 0; z < m.d; z++) for (let x = 0; x < m.w; x++) {
-    if (!at(x, y, z)) continue;
-    let best: [number, number, number, Dir] | null = null, bd = -2;
-    for (const fc of faces) { if (at(x + fc[0], y + fc[1], z + fc[2])) continue; const n = xf(cam, fc[0], fc[1], fc[2]); const facing = -n[2]; if (facing > bd) { bd = facing; best = fc; } }
-    if (!best || bd < -0.05) continue;
-    const [wx, wy, wz] = [x + 0.5 - cx0, y + 0.5 - cy0, z + 0.5 - cz0]; const [px, py, pz] = xf(cam, wx, wy, wz); const k = cam.ortho ? 1 : dist / Math.max(1, dist + pz);
-    const sx = Math.round(outW / 2 + px * scale * k - sz / 2), sy = Math.round(outH / 2 - py * scale * k - sz / 2);
-    const c = best[3] === 'front' ? m.cols.front(x, y, z) : m.cols[best[3]](x, y, z) || m.cols.front(x, y, z); if (!c) continue;
-    const lit = cam.flat ? 1 : lightAmt(xf(cam, best[0], best[1], best[2]).map((v, i) => (i === 2 ? -v : v)) as [number, number, number], cam);
-    for (let oy = 0; oy < sz; oy++) for (let ox = 0; ox < sz; ox++) {
-      const X = sx + ox, Y = sy + oy; if (X < 0 || Y < 0 || X >= outW || Y >= outH) continue; const di = Y * outW + X; if (pz >= depth[di]) continue; depth[di] = pz;
-      out[di * 4] = ((c >>> 24) & 255) * lit; out[di * 4 + 1] = ((c >>> 16) & 255) * lit; out[di * 4 + 2] = ((c >>> 8) & 255) * lit; out[di * 4 + 3] = 255;
+  const sizes: VoxelVec = [m.w, m.h, m.d], maxSteps = m.w + m.h + m.d + 6;
+
+  for (let py = 0; py < outH; py++) for (let px = 0; px < outW; px++) {
+    const sx = (px + 0.5 - outW / 2) / scale, sy0 = (outH / 2 - py - 0.5) / scale;
+    const viewOrigin: VoxelVec = cam.ortho ? [sx, sy0, -dist] : [0, 0, -dist];
+    let viewDir: VoxelVec;
+    if (cam.ortho) viewDir = [0, 0, 1];
+    else { const len = Math.hypot(sx, sy0, dist) || 1; viewDir = [sx / len, sy0 / len, dist / len]; }
+    const r0 = toWorld(viewOrigin), rd = toWorld(viewDir);
+    const origin: VoxelVec = [r0[0] + cx0, r0[1] + cy0, r0[2] + cz0];
+
+    // Intersect the ray with the model bounds before walking individual voxels.
+    let enter = -Infinity, exit = Infinity, entryAxis = -1, miss = false;
+    for (let a = 0; a < 3; a++) {
+      if (Math.abs(rd[a]) < 1e-12) { if (origin[a] < 0 || origin[a] > sizes[a]) { miss = true; break; } continue; }
+      const t1 = -origin[a] / rd[a], t2 = (sizes[a] - origin[a]) / rd[a];
+      const near = Math.min(t1, t2), far = Math.max(t1, t2);
+      if (near > enter || (Math.abs(near - enter) < 1e-9 && (entryAxis < 0 || Math.abs(rd[a]) > Math.abs(rd[entryAxis])))) { enter = near; entryAxis = a; }
+      exit = Math.min(exit, far); if (enter > exit) { miss = true; break; }
+    }
+    if (miss || exit < 0 || enter > exit) continue;
+
+    const cellEnterStart = Math.max(0, enter), t = cellEnterStart + 1e-7;
+    if (t > exit + 1e-7) continue;
+    const pos: VoxelVec = [origin[0] + rd[0] * t, origin[1] + rd[1] * t, origin[2] + rd[2] * t];
+    const cell: VoxelVec = [0, 0, 0], step: VoxelVec = [0, 0, 0], delta: VoxelVec = [Infinity, Infinity, Infinity], next: VoxelVec = [Infinity, Infinity, Infinity];
+    for (let a = 0; a < 3; a++) {
+      cell[a] = Math.max(0, Math.min(sizes[a] - 1, Math.floor(pos[a])));
+      step[a] = rd[a] > 0 ? 1 : rd[a] < 0 ? -1 : 0;
+      if (step[a]) {
+        delta[a] = Math.abs(1 / rd[a]);
+        const boundary = step[a] > 0 ? cell[a] + 1 : cell[a];
+        next[a] = t + (boundary - pos[a]) / rd[a];
+      }
+    }
+    let cellEnter = cellEnterStart;
+    let normal: VoxelVec = [0, 0, 0];
+    if (entryAxis >= 0) normal[entryAxis] = rd[entryAxis] > 0 ? -1 : 1;
+
+    // Amanatides & Woo voxel traversal: visit only cells touched by this ray.
+    for (let steps = 0; steps < maxSteps; steps++) {
+      const [x, y, z] = cell;
+      if (x < 0 || y < 0 || z < 0 || x >= m.w || y >= m.h || z >= m.d) break;
+      if (at(x, y, z)) {
+        if (!normal[0] && !normal[1] && !normal[2]) {
+          let axis = 0; for (let a = 1; a < 3; a++) if (Math.abs(rd[a]) > Math.abs(rd[axis])) axis = a;
+          normal[axis] = rd[axis] > 0 ? -1 : 1;
+        }
+        const face: Dir = normal[2] < 0 ? 'front' : normal[2] > 0 ? 'back' : normal[0] < 0 ? 'right' : normal[0] > 0 ? 'left' : 'front';
+        const c = face === 'front' ? m.cols.front(x, y, z) : m.cols[face](x, y, z) || m.cols.front(x, y, z);
+        if (!c) break;
+        const di = py * outW + px, nv = xf(cam, normal[0], normal[1], normal[2]);
+        const lit = cam.flat ? 1 : lightAmt([nv[0], nv[1], -nv[2]], cam);
+        depth[di] = viewOrigin[2] + viewDir[2] * cellEnter;
+        out[di * 4] = ((c >>> 24) & 255) * lit; out[di * 4 + 1] = ((c >>> 16) & 255) * lit; out[di * 4 + 2] = ((c >>> 8) & 255) * lit; out[di * 4 + 3] = 255;
+        break;
+      }
+      const tNext = Math.min(next[0], next[1], next[2]);
+      if (!Number.isFinite(tNext) || tNext > exit + 1e-7) break;
+      let dominant = -1;
+      for (let a = 0; a < 3; a++) if (Math.abs(next[a] - tNext) < 1e-9 && (dominant < 0 || Math.abs(rd[a]) > Math.abs(rd[dominant]))) dominant = a;
+      // At an exact edge/corner advance all tied axes together; do not invent
+      // hits in cells that the ray merely touches along an edge.
+      for (let a = 0; a < 3; a++) if (Math.abs(next[a] - tNext) < 1e-9) { cell[a] += step[a]; next[a] = tNext + delta[a]; }
+      normal = [0, 0, 0]; if (dominant >= 0) normal[dominant] = -step[dominant];
+      cellEnter = tNext;
     }
   }
   return { img: { w: outW, h: outH, data: out }, depth };
@@ -93,19 +162,51 @@ export function parseGLB(buf: ArrayBuffer, name = 'model.glb'): Mesh {
   if (!idx.length) throw new Error('GLB contains no triangle meshes.'); return { pos: new Float32Array(pos), idx: new Uint32Array(idx), name };
 }
 export function renderMesh(mesh: Mesh, cam: Cam, outW: number, outH: number): RenderOut {
-  const out = new Uint8ClampedArray(outW * outH * 4), depth = new Float32Array(outW * outH).fill(1e9); const p = mesh.pos; let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+  const out = new Uint8ClampedArray(outW * outH * 4), depth = new Float32Array(outW * outH).fill(1e9); const p = mesh.pos;
+  if (outW <= 0 || outH <= 0 || p.length < 9 || mesh.idx.length < 3) return { img: { w: outW, h: outH, data: out }, depth };
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
-  const ctr = mn.map((v, i) => (v + mx[i]) / 2), ext = Math.max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) || 1; const scale = (Math.min(outW, outH) / (ext * 1.15)) * cam.zoom; const dist = ext * 2.5;
-  const T = (i: number): [number, number, number] => { const [x, y, z] = xf(cam, p[i * 3] - ctr[0], p[i * 3 + 1] - ctr[1], p[i * 3 + 2] - ctr[2]); const k = cam.ortho ? 1 : dist / Math.max(0.01, dist + z); return [outW / 2 + x * scale * k, outH / 2 - y * scale * k, z]; };
+  const ctr = mn.map((v, i) => (v + mx[i]) / 2), ext = Math.max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) || 1;
+  const zoom = Number.isFinite(cam.zoom) ? Math.max(0.01, cam.zoom) : 1;
+  const scale = (Math.min(outW, outH) / (ext * 1.15)) * zoom, dist = ext * 2.5;
+  // The fourth component is 1 / camera-depth for perspective-correct hits.
+  type Projected = [number, number, number, number];
+  const T = (i: number): Projected => {
+    const [x, y, z] = xf(cam, p[i * 3] - ctr[0], p[i * 3 + 1] - ctr[1], p[i * 3 + 2] - ctr[2]);
+    const cameraDepth = Math.max(0.01, dist + z), k = cam.ortho ? 1 : dist / cameraDepth;
+    return [outW / 2 + x * scale * k, outH / 2 - y * scale * k, z, 1 / cameraDepth];
+  };
+  const topLeft = (dx: number, dy: number) => dy < 0 || (dy === 0 && dx > 0);
+  const inside = (value: number, dx: number, dy: number) => value > 1e-9 || (Math.abs(value) <= 1e-9 && topLeft(dx, dy));
+
   for (let t = 0; t < mesh.idx.length; t += 3) {
-    const a = T(mesh.idx[t]), b = T(mesh.idx[t + 1]), c = T(mesh.idx[t + 2]); const ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - a[0], vy = c[1] - a[1]; const area = ux * vy - uy * vx; if (!area) continue;
-    const i0 = mesh.idx[t] * 3, i1 = mesh.idx[t + 1] * 3, i2 = mesh.idx[t + 2] * 3; const e1 = [p[i1] - p[i0], p[i1 + 1] - p[i0 + 1], p[i1 + 2] - p[i0 + 2]], e2 = [p[i2] - p[i0], p[i2 + 1] - p[i0 + 1], p[i2 + 2] - p[i0 + 2]];
-    let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; const nl = Math.hypot(n[0], n[1], n[2]) || 1; n = n.map((v) => v / nl);
-    const nv = xf(cam, n[0], n[1], n[2]); const lit = lightAmt([nv[0], nv[1], -nv[2]], cam); const shade = 255 * (0.35 + 0.65 * lit); const facing = Math.abs(nv[2]); void facing;
-    const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]))), x1 = Math.min(outW - 1, Math.ceil(Math.max(a[0], b[0], c[0]))), y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]))), y1 = Math.min(outH - 1, Math.ceil(Math.max(a[1], b[1], c[1])));
+    const i0 = mesh.idx[t] * 3, i1 = mesh.idx[t + 1] * 3, i2 = mesh.idx[t + 2] * 3;
+    const e1 = [p[i1] - p[i0], p[i1 + 1] - p[i0 + 1], p[i1 + 2] - p[i0 + 2]], e2 = [p[i2] - p[i0], p[i2 + 1] - p[i0 + 1], p[i2 + 2] - p[i0 + 2]];
+    let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const nl = Math.hypot(n[0], n[1], n[2]); if (!nl) continue; n = n.map((v) => v / nl);
+    let nv = xf(cam, n[0], n[1], n[2]);
+    // Imported meshes are displayed double-sided. Orient the normal towards
+    // the camera so reversed winding cannot produce random dark triangles.
+    if (nv[2] > 0) { n = n.map((v) => -v); nv = xf(cam, n[0], n[1], n[2]); }
+    const lit = lightAmt([nv[0], nv[1], -nv[2]], cam), shade = 255 * (0.35 + 0.65 * lit);
+    const a = T(mesh.idx[t]); let b = T(mesh.idx[t + 1]), c = T(mesh.idx[t + 2]);
+    let ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - a[0], vy = c[1] - a[1];
+    let area = ux * vy - uy * vx; if (Math.abs(area) < 1e-12) continue;
+    // A consistent winding enables a top-left fill rule: shared triangle edges
+    // are covered exactly once, without cracks or double-shaded seams.
+    if (area < 0) { [b, c] = [c, b]; ux = b[0] - a[0]; uy = b[1] - a[1]; vx = c[0] - a[0]; vy = c[1] - a[1]; area = -area; }
+    const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]))), x1 = Math.min(outW - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
+    const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]))), y1 = Math.min(outH - 1, Math.ceil(Math.max(a[1], b[1], c[1])));
+    const e0 = [c[0] - b[0], c[1] - b[1]], e1s = [a[0] - c[0], a[1] - c[1]], e2s = [b[0] - a[0], b[1] - a[1]];
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-      const px = x + 0.5 - a[0], py = y + 0.5 - a[1]; const l1 = (px * vy - py * vx) / area, l2 = (ux * py - uy * px) / area, l0 = 1 - l1 - l2; if (l0 < 0 || l1 < 0 || l2 < 0) continue;
-      const z = l0 * a[2] + l1 * b[2] + l2 * c[2]; const di = y * outW + x; if (z >= depth[di]) continue; depth[di] = z; const s = cam.flat ? 200 : shade; out[di * 4] = s; out[di * 4 + 1] = s; out[di * 4 + 2] = Math.min(255, s * 1.05); out[di * 4 + 3] = 255;
+      const px = x + 0.5 - a[0], py = y + 0.5 - a[1];
+      const l1 = (px * vy - py * vx) / area, l2 = (ux * py - uy * px) / area, l0 = 1 - l1 - l2;
+      if (!inside(l0, e0[0], e0[1]) || !inside(l1, e1s[0], e1s[1]) || !inside(l2, e2s[0], e2s[1])) continue;
+      let z: number;
+      if (cam.ortho) z = l0 * a[2] + l1 * b[2] + l2 * c[2];
+      else { const invDepth = l0 * a[3] + l1 * b[3] + l2 * c[3]; if (invDepth <= 0) continue; z = 1 / invDepth - dist; }
+      const di = y * outW + x; if (z >= depth[di]) continue; depth[di] = z;
+      const s = cam.flat ? 200 : shade; out[di * 4] = s; out[di * 4 + 1] = s; out[di * 4 + 2] = Math.min(255, s * 1.05); out[di * 4 + 3] = 255;
     }
   }
   return { img: { w: outW, h: outH, data: out }, depth };
